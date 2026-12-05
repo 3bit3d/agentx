@@ -32,7 +32,7 @@ def test_connection_tools(container):
     assert not _call(container, "connection_check", {"kind": "channel", "id": 999})[0]
 
     ok, out = _call(container, "customer_conversations", {"limit": 5})
-    assert ok and "Lan" in out and "còn hàng không ạ" in out
+    assert ok and "chat riêng với Lan" in out and "còn hàng không ạ" in out
 
 
 def test_customer_send(container, monkeypatch):
@@ -49,6 +49,6 @@ def test_customer_send(container, monkeypatch):
     conv = container.customers.open_conversation(acc["id"], "u1", cid, "Lan", "auto")
 
     ok, out = _call(container, "customer_send", {"conversation_id": conv["id"], "text": "Bản tin hôm nay"})
-    assert ok and "Đã gửi tin cho Lan" in out and sent == [("u1", "Bản tin hôm nay")]
+    assert ok and "Đã gửi tin cho Lan (chat riêng)" in out and sent == [("u1", "Bản tin hôm nay")]
     assert container.customers.messages(conv["id"])[-1]["text"] == "Bản tin hôm nay"
     assert not _call(container, "customer_send", {"conversation_id": 999, "text": "x"})[0]

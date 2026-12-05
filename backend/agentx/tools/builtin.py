@@ -240,7 +240,8 @@ def register_builtin(c: "Container") -> None:
             return "Không có cuộc trò chuyện nào."
         out = []
         for v in rows:
-            out.append(f"[{v['id']}] {v.get('customer_name') or v.get('title')} qua {v.get('account_name')} "
+            kind = "nhóm" if (v.get("meta") or {}).get("group") else "chat riêng"
+            out.append(f"[{v['id']}] {kind} với {v.get('customer_name') or v.get('title')} qua {v.get('account_name')} "
                        f"({v.get('status')}, {v.get('unread') or 0} chưa đọc, {_when(v.get('last_at'))})")
             for m in c.customers.messages(v["id"])[-4:]:
                 out.append(f"    {m['sender']}: {str(m['text'])[:200]}")
@@ -252,7 +253,8 @@ def register_builtin(c: "Container") -> None:
         conv = res["conversation"] or {}
         who = conv.get("customer_name") or conv.get("title") or f"#{vid}"
         if res["ok"]:
-            return f"Đã gửi tin cho {who} qua {conv.get('account_name') or 'kênh'}."
+            kind = "nhóm" if (conv.get("meta") or {}).get("group") else "chat riêng"
+            return f"Đã gửi tin cho {who} ({kind}) qua {conv.get('account_name') or 'kênh'}."
         failed = next((m for m in reversed(c.customers.messages(vid)) if m.get("status") == "failed"), None)
         raise ValueError(f"Không gửi được cho {who}: {(failed or {}).get('error') or 'lỗi kênh'}")
 
@@ -302,12 +304,14 @@ def register_builtin(c: "Container") -> None:
                              "connection such as Composio; id from connections_status.",
          schema({"kind": {"type": "string", "enum": ["channel", "mcp"]}, "id": {"type": "integer"}}, ["kind", "id"]),
          "read", connection_check, "connections"),
-        ("customer_conversations", "Recent customer conversations with their latest messages. Optional account_id, "
+        ("customer_conversations", "Recent customer conversations with their latest messages; each line says "
+                                   "whether it is a private chat (chat riêng) or a group (nhóm). Optional account_id, "
                                    "unread_only, limit (max 30).",
          schema({"account_id": {"type": "integer"}, "unread_only": {"type": "boolean"}, "limit": {"type": "integer"}}, []),
          "read", customer_conversations, "connections"),
         ("customer_send", "Send a text message to a customer in an existing conversation through its channel "
-                          "(Zalo, Messenger, Telegram, website chat…). conversation_id from customer_conversations. "
+                          "(Zalo, Messenger, Telegram, website chat…). conversation_id from customer_conversations; "
+                          "check there whether it is a private chat or a group before sending. "
                           "Only when the owner asked for it.",
          schema({"conversation_id": {"type": "integer"}, "text": S}), "write", customer_send, "connections"),
         ("run_command", "Run a shell command inside the brain folder (Full access mode only).",
