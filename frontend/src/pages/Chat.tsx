@@ -1,13 +1,13 @@
 import {
-  Alert, Box, Button, Chip, CircularProgress, Divider, IconButton, InputAdornment, List, ListItemButton,
+  Alert, Box, Button, ButtonBase, Chip, CircularProgress, Divider, IconButton, InputAdornment, List, ListItemButton,
   ListItemText, Menu, MenuItem, MenuList, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSnackbar } from 'notistack'
-import { Add, Call, CloseCircle, DocumentDownload, Edit2, Paperclip2, SearchNormal1, Send2, Share, Star1, Stop, Trash, Profile2User } from 'iconsax-react'
+import { Add, Call, Category, CloseCircle, DocumentDownload, Edit2, Paperclip2, SearchNormal1, Send2, Share, Star1, Stop, Trash, Profile2User } from 'iconsax-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, follow, http, type StreamEvent } from '../api/client'
 import type { Agent, ChatMessage, ChatSession, Reaction, ToolTrace } from '../api/types'
 import ModelEffort, { type ModelPick } from '../components/chat/ModelEffort'
@@ -40,6 +40,10 @@ const SLASH = [
 export default function Chat() {
   const { sessionId } = useParams()
   const navigate = useNavigate()
+  // A new chat is only a draft (/chat?agent=…&project=…) until its first message: empty chats are never saved.
+  const [searchParams] = useSearchParams()
+  const draftAgent = sessionId ? null : searchParams.get('agent') || null
+  const draftProject = sessionId ? null : searchParams.get('project') || null
   const qc = useQueryClient()
   const { enqueueSnackbar } = useSnackbar()
   const { confirm, dialog } = useConfirm()
@@ -159,10 +163,19 @@ export default function Chat() {
   const patchMessage = (id: number, change: Partial<ChatMessage>) =>
     qc.setQueryData<SessionDetail>(['session', sessionId], (d) => d && { ...d, messages: d.messages.map((m) => (m.id === id ? { ...m, ...change } : m)) })
 
-  const newChat = async (agent?: string, project?: string) => {
-    const s = await api.post<ChatSession>('/chat/sessions', { agent: agent ?? null, project_id: project ?? null, model: draftPick.model, effort: draftPick.effort })
+  /** Open an empty draft; nothing is stored until the first message is sent. */
+  const newChat = (agent?: string | null, project?: string | null) => {
+    const q = new URLSearchParams()
+    if (agent) q.set('agent', agent)
+    if (project) q.set('project', project)
+    const qs = q.toString()
+    navigate(qs ? `/chat?${qs}` : '/chat')
+  }
+  /** Store the draft as a real chat: called by the first message (or a voice call that starts speaking). */
+  const createSession = async () => {
+    const s = await api.post<ChatSession>('/chat/sessions', { agent: draftAgent, project_id: draftProject, model: draftPick.model, effort: draftPick.effort })
     qc.invalidateQueries({ queryKey: ['sessions'] })
-    navigate(`/chat/${s.id}`)
+    navigate(`/chat/${s.id}`, { replace: true })
     return s
   }
 
@@ -174,7 +187,7 @@ export default function Chat() {
     if (fromComposer && body.startsWith('/') && (await runSlash(body))) { setText(''); return }
     if (fromComposer && quote) body = `${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n\n${body}`
     const sendFiles = files ?? (fromComposer ? attachments : [])
-    const sid = sessionId ?? (await newChat()).id
+    const sid = sessionId ?? (await createSession()).id
     if (fromComposer) { setText(''); setQuote('') }
     setSuggestion('')
     setPending({ text: body, attachments: sendFiles })
@@ -199,10 +212,7 @@ export default function Chat() {
     }
     await send(spoken, [], { voice: true })
   }
-  const startCall = async () => {
-    if (!sessionId) await newChat()
-    setCall(true)
-  }
+  const startCall = () => setCall(true)  // the chat is created by the first spoken turn
 
   const rewind = (messageId: number) =>
     api.post<{ removed: number; text: string; attachments: string[] }>(`/chat/sessions/${sessionId}/rewind`, { message_id: messageId })
@@ -249,7 +259,7 @@ export default function Chat() {
     const [cmd, ...rest] = raw.trim().split(/\s+/)
     const arg = rest.join(' ')
     switch (cmd) {
-      case '/new': await newChat(); return true
+      case '/new': newChat(sessionId ? session.data?.agent : draftAgent); return true
       case '/stop': await stop(); return true
       case '/help': enqueueSnackbar(SLASH.map((s) => s[0]).join('  '), { variant: 'info' }); return true
       case '/export': if (sessionId) window.open(`/api/chat/sessions/${sessionId}/export`); return true
@@ -264,8 +274,13 @@ export default function Chat() {
         return true
       }
       case '/agent': case '/model': {
-        // a brand-new chat has no session yet: create it so the choice applies to the first message
-        const sid = sessionId ?? (await newChat()).id
+        if (!sessionId) {  // a draft keeps the choice until its first message creates the chat
+          if (cmd === '/agent') newChat(arg || null, draftProject)
+          else choosePick({ ...draftPick, model: arg || null })
+          enqueueSnackbar(cmd === '/agent' ? t('Trợ lý: {v}', { v: arg || t('mặc định') }) : t('Model: {v}', { v: arg || t('mặc định') }), { variant: 'success' })
+          return true
+        }
+        const sid = sessionId
         try {
           await api.patch(`/chat/sessions/${sid}`, cmd === '/agent' ? { agent: arg || null } : { model: arg || null })
         } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }); return true }
@@ -309,7 +324,7 @@ export default function Chat() {
   const messages = session.data?.messages ?? []
   const compacted = session.data?.compact_count ?? 0
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-  const currentAgent = agents.data?.find((a) => a.slug === session.data?.agent)
+  const currentAgent = agents.data?.find((a) => a.slug === (sessionId ? session.data?.agent : draftAgent))
   const slashHints = text.startsWith('/') && !text.includes(' ') ? SLASH.filter(([c]) => c.startsWith(text)) : []
   const busy = !!runId || !!pending
 
@@ -324,21 +339,38 @@ export default function Chat() {
           <TextField size="small" fullWidth placeholder={t('Tìm trong lịch sử…')} value={search} onChange={(e) => setSearch(e.target.value)} sx={{ mt: 1.5 }}
             slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchNormal1 size={16} color="currentColor" /></InputAdornment> } }} />
           {search.trim().length <= 1 && (
-            <Stack direction="row" role="tablist" aria-label={t('Lọc theo trợ lý')} sx={{ gap: 0.75, flexWrap: 'wrap', mt: 1.5 }}>
-              {[
-                { key: 'all', label: t('Tất cả'), icon: null as ReactNode, n: sessions.data?.length ?? 0 },
-                { key: DEFAULT_AGENT, label: 'AgentX', icon: <Box sx={{ display: 'flex', pl: 0.5 }}><XMark size={16} /></Box>, n: counts.get(DEFAULT_AGENT) ?? 0 },
-                ...[...new Set([...(agents.data ?? []).map((a) => a.slug), ...[...counts.keys()].filter((k) => k !== DEFAULT_AGENT)])].map((slug) => {
-                  const a = agentBySlug.get(slug)
-                  return { key: slug, label: a?.name ?? slug, icon: <AgentAvatar agent={a ?? { name: slug, color: '', avatar: '' }} size={20} />, n: counts.get(slug) ?? 0 }
-                }),
-              ].map((f) => (
-                <Chip key={f.key} role="tab" aria-selected={filter === f.key} size="small" icon={f.icon ? <>{f.icon}</> : undefined}
-                  label={f.n ? `${f.label} · ${f.n}` : f.label} onClick={() => setAgentFilter(f.key)}
-                  color={filter === f.key ? 'primary' : 'default'} variant={filter === f.key ? 'filled' : 'outlined'}
-                  sx={{ maxWidth: '100%', '& .MuiChip-icon': { ml: 0.25 } }} />
-              ))}
-            </Stack>
+            <>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2, mb: 0.5, px: 1, fontWeight: 600 }}>{t('Lọc theo trợ lý')}</Typography>
+              <Box role="tablist" aria-orientation="vertical" aria-label={t('Lọc theo trợ lý')} sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, maxHeight: 222, overflowY: 'auto', mx: -0.5, px: 0.5 }}>
+                {[
+                  { key: 'all', label: t('Tất cả'), icon: <Category size={16} color="currentColor" /> as ReactNode, n: sessions.data?.length ?? 0 },
+                  { key: DEFAULT_AGENT, label: 'AgentX', icon: <XMark size={18} />, n: counts.get(DEFAULT_AGENT) ?? 0 },
+                  ...[...new Set([...(agents.data ?? []).map((a) => a.slug), ...[...counts.keys()].filter((k) => k !== DEFAULT_AGENT)])].map((slug) => {
+                    const a = agentBySlug.get(slug)
+                    return { key: slug, label: a?.name ?? slug, icon: <AgentAvatar agent={a ?? { name: slug, color: '', avatar: '' }} size={20} />, n: counts.get(slug) ?? 0 }
+                  }),
+                ].map((f) => {
+                  const on = filter === f.key
+                  return (
+                      <ButtonBase key={f.key} role="tab" aria-selected={on} onClick={() => setAgentFilter(f.key)}
+                        sx={(th) => ({
+                          display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, height: 34, px: 1, borderRadius: 2,
+                          bgcolor: on ? alpha(th.palette.primary.main, 0.1) : 'transparent',
+                          color: on ? 'primary.main' : 'text.primary', transition: 'background-color .15s',
+                          '&:hover': { bgcolor: on ? alpha(th.palette.primary.main, 0.14) : 'action.hover' },
+                          '&.Mui-focusVisible': { outline: `2px solid ${th.palette.primary.main}`, outlineOffset: 1 },
+                        })}>
+                        <Box sx={{ display: 'flex', width: 20, justifyContent: 'center', flexShrink: 0, color: 'text.secondary' }}>{f.icon}</Box>
+                        <Typography noWrap title={f.label} sx={{ flex: 1, minWidth: 0, textAlign: 'left', fontSize: 13.5, fontWeight: on ? 600 : 500 }}>{f.label}</Typography>
+                        {f.n > 0 && (
+                          <Box component="span" sx={{ flexShrink: 0, minWidth: 20, px: 0.6, py: 0.1, borderRadius: 5, fontSize: 11, fontWeight: 600, lineHeight: '16px', textAlign: 'center',
+                            bgcolor: on ? 'primary.main' : 'action.selected', color: on ? 'primary.contrastText' : 'text.secondary' }}>{f.n}</Box>
+                        )}
+                      </ButtonBase>
+                  )
+                })}
+              </Box>
+            </>
           )}
         </Box>
         <Divider />
@@ -382,15 +414,15 @@ export default function Chat() {
             {currentAgent?.name ?? 'AgentX'}
           </Button>
           <Menu anchorEl={agentMenu} open={!!agentMenu} onClose={() => setAgentMenu(null)}>
-            <MenuItem onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: null }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } }}>{t('AgentX (mặc định)')}</MenuItem>
+            <MenuItem onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: null }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } else newChat(null, draftProject) }}>{t('AgentX (mặc định)')}</MenuItem>
             {(agents.data ?? []).map((a) => (
-              <MenuItem key={a.slug} onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: a.slug }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } else newChat(a.slug) }}>
+              <MenuItem key={a.slug} onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: a.slug }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } else newChat(a.slug, draftProject) }}>
                 <Box sx={{ mr: 1.5, display: 'flex' }}><AgentAvatar agent={a} size={30} status={a.status} /></Box>
                 <ListItemText primary={a.name} secondary={a.status && a.status.state !== 'idle' ? `${a.role} · ${t(STATE[a.status.state].label)}` : a.role} />
               </MenuItem>
             ))}
           </Menu>
-          <ProjectPicker sessionId={sessionId} projectId={session.data?.project_id} onCreate={(pid) => newChat(undefined, pid)} />
+          <ProjectPicker sessionId={sessionId} projectId={sessionId ? session.data?.project_id : draftProject} onCreate={(pid) => newChat(draftAgent, pid)} />
           <Tooltip title={t('Gọi thoại: nói chuyện bằng giọng nói')}><span><IconButton onClick={startCall} disabled={call || !voiceOptions.data} color={call ? 'primary' : 'default'} aria-label={t('Gọi thoại')}><Call size={18} color="currentColor" /></IconButton></span></Tooltip>
           {sessionId && <Tooltip title={t('Chia sẻ link chỉ xem')}><IconButton onClick={() => setSharing(true)}><Share size={18} color="currentColor" /></IconButton></Tooltip>}
           {sessionId && <ShareDialog open={sharing} onClose={() => setSharing(false)} kind="chat" id={sessionId} />}
@@ -473,7 +505,7 @@ export default function Chat() {
             </Stack>
           )}
           <TextField fullWidth multiline maxRows={8} inputRef={input} value={text}
-            placeholder={dictating && !text ? dictating : suggestion && !text ? `${suggestion}   ⇥ Tab` : t('Nhắn cho AgentX…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)')}
+            placeholder={dictating && !text ? dictating : suggestion && !text ? `${suggestion}   ⇥ Tab` : t('Nhắn cho {name}…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)', { name: currentAgent?.name ?? 'AgentX' })}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Tab' && suggestion && !text) { e.preventDefault(); setText(suggestion); setSuggestion('') }

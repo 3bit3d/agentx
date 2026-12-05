@@ -9,7 +9,7 @@ import { Add, Edit2, MessageText1, Play, Profile2User, Trash, Hierarchy3 } from 
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, follow } from '../api/client'
-import type { Agent, ChatSession, Workflow } from '../api/types'
+import type { Agent, Workflow } from '../api/types'
 import { EmptyState, Markdown, PageHeader, fmtNumber, timeAgo, useConfirm } from '../components/ui'
 import { AgentAvatar, STATE } from '../components/agents/AgentAvatar'
 import { AgentDetail, type DetailTab } from '../components/agents/AgentDetail'
@@ -47,8 +47,7 @@ function AgentsTab() {
     setParams(next, { replace: true })
   }
   const chat = async (a: Agent) => {
-    const s = await api.post<ChatSession>('/chat/sessions', { agent: a.slug, title: t('Chat với {name}', { name: a.name }) })
-    navigate(`/chat/${s.id}`)
+    navigate(`/chat?agent=${encodeURIComponent(a.slug)}`)  // saved only once the first message is sent
   }
   const remove = async (a: Agent) => {
     if (!(await confirm(t('Xoá trợ lý {name}?', { name: a.name }), t('Tệp trợ lý và bài học của nó sẽ vào thùng rác của bộ não.')))) return

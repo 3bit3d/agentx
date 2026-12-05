@@ -41,8 +41,8 @@ const en: Record<string, string> = {
   '{n} tin nhắn phía trên đã được tóm tắt · model chỉ đọc bản tóm tắt':
     '{n} {n|message|messages} above {n|was|were} summarized · the model only reads the summary',
   'Bỏ trích dẫn': 'Remove quote',
-  'Nhắn cho AgentX…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)':
-    'Message AgentX…  (Enter to send · Shift+Enter for new line · Esc to stop)',
+  'Nhắn cho {name}…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)':
+    'Message {name}…  (Enter to send · Shift+Enter for new line · Esc to stop)',
   'Đính kèm file hoặc ảnh (dán ảnh vào ô chat cũng được)': 'Attach files or images (you can also paste images into the chat)',
   'Chỉ được đọc, không thay đổi gì': 'Read only, changes nothing',
   'Chỉ đọc': 'Read only',

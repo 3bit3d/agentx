@@ -10,7 +10,7 @@ import { Add, CloseCircle, Edit2, MessageText1, TaskSquare, Trash, TickCircle } 
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api/client'
-import type { Agent, AgentRun, ChatSession, Lesson } from '../../api/types'
+import type { Agent, AgentRun, Lesson } from '../../api/types'
 import { fmtNumber, timeAgo, useConfirm } from '../ui'
 import { AgentAvatar, STATE, StatusChip } from './AgentAvatar'
 import { t } from '../../i18n'
@@ -258,8 +258,7 @@ export function AgentDetail({ agent, tab, onTab, onClose, onEdit }: {
   const navigate = useNavigate()
   const [assign, setAssign] = useState(false)
   const chat = async () => {
-    const s = await api.post<ChatSession>('/chat/sessions', { agent: agent.slug, title: t('Chat với {name}', { name: agent.name }) })
-    navigate(`/chat/${s.id}`)
+    navigate(`/chat?agent=${encodeURIComponent(agent.slug)}`)  // saved only once the first message is sent
   }
   return (
     <Drawer anchor="right" open onClose={onClose} slotProps={{ paper: { sx: { width: { xs: '100%', sm: 560 }, maxWidth: '100%' } } }}>
