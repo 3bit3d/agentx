@@ -233,6 +233,11 @@ def register_builtin(c: "Container") -> None:
         head = "Kiểm tra thành công." if res.get("ok") else f"Kiểm tra thất bại: {res.get('error')}"
         return head + "\n" + _account_line(c.customers.account(cid))
 
+    def _chat_kind(conv: dict[str, Any]) -> str:
+        """Every channel keys a group, shared channel or public thread as "<place>:<person>"; a private chat has no colon."""
+        group = ":" in str(conv.get("external_chat_id") or "") or (conv.get("meta") or {}).get("group")
+        return "nhóm" if group else "chat riêng"
+
     async def customer_conversations(ctx, a):
         rows = c.customers.conversations(account_id=int(a["account_id"]) if a.get("account_id") else None,
                                          unread=bool(a.get("unread_only")), limit=min(int(a.get("limit") or 10), 30))
@@ -240,8 +245,7 @@ def register_builtin(c: "Container") -> None:
             return "Không có cuộc trò chuyện nào."
         out = []
         for v in rows:
-            kind = "nhóm" if (v.get("meta") or {}).get("group") else "chat riêng"
-            out.append(f"[{v['id']}] {kind} với {v.get('customer_name') or v.get('title')} qua {v.get('account_name')} "
+            out.append(f"[{v['id']}] {_chat_kind(v)} với {v.get('customer_name') or v.get('title')} qua {v.get('account_name')} "
                        f"({v.get('status')}, {v.get('unread') or 0} chưa đọc, {_when(v.get('last_at'))})")
             for m in c.customers.messages(v["id"])[-4:]:
                 out.append(f"    {m['sender']}: {str(m['text'])[:200]}")
@@ -253,8 +257,7 @@ def register_builtin(c: "Container") -> None:
         conv = res["conversation"] or {}
         who = conv.get("customer_name") or conv.get("title") or f"#{vid}"
         if res["ok"]:
-            kind = "nhóm" if (conv.get("meta") or {}).get("group") else "chat riêng"
-            return f"Đã gửi tin cho {who} ({kind}) qua {conv.get('account_name') or 'kênh'}."
+            return f"Đã gửi tin cho {who} ({_chat_kind(conv)}) qua {conv.get('account_name') or 'kênh'}."
         failed = next((m for m in reversed(c.customers.messages(vid)) if m.get("status") == "failed"), None)
         raise ValueError(f"Không gửi được cho {who}: {(failed or {}).get('error') or 'lỗi kênh'}")
 

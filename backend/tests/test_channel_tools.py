@@ -52,3 +52,10 @@ def test_customer_send(container, monkeypatch):
     assert ok and "Đã gửi tin cho Lan (chat riêng)" in out and sent == [("u1", "Bản tin hôm nay")]
     assert container.customers.messages(conv["id"])[-1]["text"] == "Bản tin hôm nay"
     assert not _call(container, "customer_send", {"conversation_id": 999, "text": "x"})[0]
+
+    # a group conversation (Telegram, Zalo OA, Discord… key it "<group>:<person>") is labelled as a group
+    group = container.customers.open_conversation(acc["id"], "-100123:u1", cid, "Nhóm khách", "auto")
+    ok, out = _call(container, "customer_send", {"conversation_id": group["id"], "text": "Chào cả nhóm"})
+    assert ok and "(nhóm)" in out
+    ok, out = _call(container, "customer_conversations", {"limit": 5})
+    assert f"[{group['id']}] nhóm với" in out and f"[{conv['id']}] chat riêng với" in out
