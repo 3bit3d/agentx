@@ -1,0 +1,9 @@
+{
+  "name": "agentx-zalo-personal",
+  "private": true,
+  "description": "Bridge between AgentX and a personal Zalo account (unofficial API, zca-js).",
+  "type": "module",
+  "dependencies": {
+    "zca-js": "2.4.0"
+  }
+}

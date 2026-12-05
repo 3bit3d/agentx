@@ -1,0 +1,35 @@
+"""The assistant can see and re-check every connection: customer channels (Zalo…) and MCP apps (Composio…)."""
+import asyncio
+
+from agentx.tools.registry import ToolContext
+
+
+def _call(container, name, args=None):
+    ctx = ToolContext(brain=container.settings.get("active_brain"), actor="test", mode="auto")
+    return asyncio.run(container.tools.call(ctx, name, args or {}))
+
+
+def test_connection_tools(container):
+    ok, out = _call(container, "connections_status")
+    assert ok and "chưa có kênh nào" in out and "MÔ HÌNH AI" in out
+
+    bot = container.customers.save_bot(None, "Bot bán hàng", container.settings.get("active_brain"), "", True, {})
+    acc = container.customers.create_account("zalo_personal", "Zalo shop", bot["id"], {}, {})
+    container.customer_bots.status[acc["id"]] = "error: Zalo Web đang mở ở nơi khác"
+    cid = container.customers.find_or_create_customer(acc["id"], "u1", "Lan")
+    conv = container.customers.open_conversation(acc["id"], "u1", cid, "Lan", "auto")
+    container.customers.add_message(conv["id"], "customer", "còn hàng không ạ")
+    conn = container.connections.create("Composio", "composio", "http://127.0.0.1:9/mcp", {}, "full")
+
+    ok, out = _call(container, "connections_status")
+    assert ok and f"#{acc['id']}" in out and "LỖI Zalo Web đang mở ở nơi khác" in out and "Bot bán hàng" in out
+    assert f"mcp #{conn['id']} Composio" in out and "chưa kiểm tra" in out
+
+    ok, out = _call(container, "connection_check", {"kind": "channel", "id": acc["id"]})  # no QR session yet
+    assert ok and "Kiểm tra thất bại" in out and "Phiên đăng nhập" in out
+    ok, out = _call(container, "connection_check", {"kind": "mcp", "id": conn["id"]})  # nothing listens there
+    assert ok and "Kiểm tra thất bại" in out and "LỖI" in out
+    assert not _call(container, "connection_check", {"kind": "channel", "id": 999})[0]
+
+    ok, out = _call(container, "customer_conversations", {"limit": 5})
+    assert ok and "Lan" in out and "còn hàng không ạ" in out

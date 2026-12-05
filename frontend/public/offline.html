@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentX chưa chạy</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: Inter, "Segoe UI", system-ui, sans-serif;
+         background: #F8F9FA; color: #1D2630; }
+  @media (prefers-color-scheme: dark) { body { background: #131920; color: #E6E8EB; } .card { background: #1B232D !important; } p { color: #9AA4AF !important; } }
+  .card { max-width: 440px; margin: 24px; padding: 32px; border-radius: 16px; background: #fff; text-align: center;
+          box-shadow: 0 8px 24px rgba(27, 46, 94, .08); }
+  img { width: 64px; height: 64px; }
+  h1 { font-size: 20px; margin: 16px 0 8px; }
+  p { color: #5B6B79; line-height: 1.6; margin: 0 0 8px; font-size: 14px; }
+  code { font-size: 13px; }
+  button { margin-top: 16px; padding: 10px 20px; border: 0; border-radius: 8px; background: #4680FF; color: #fff; font-size: 14px; cursor: pointer; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #E58A00; margin-right: 6px; animation: b 1.2s infinite; }
+  @keyframes b { 50% { opacity: .3; } }
+</style>
+</head>
+<body>
+<div class="card">
+  <img src="/icon-192.png" alt="" />
+  <h1 data-en="AgentX is not running">AgentX chưa chạy</h1>
+  <p data-en="Open AgentX with the AgentX icon on the desktop or in the Start menu: it starts the server and opens this window again.">Mở AgentX bằng biểu tượng AgentX trên màn hình nền hoặc trong Start menu: biểu tượng đó tự bật máy chủ rồi mở lại cửa sổ này.</p>
+  <p data-en="This page reloads by itself as soon as AgentX is back."><span class="dot"></span>Trang này tự tải lại ngay khi AgentX chạy lại.</p>
+  <button onclick="location.reload()" data-en="Try again">Thử lại</button>
+</div>
+<script>
+  if (localStorage.getItem('agentx.lang') === 'en') {
+    document.documentElement.lang = 'en'
+    document.title = 'AgentX is not running'
+    document.querySelectorAll('[data-en]').forEach((el) => {
+      const dot = el.querySelector('.dot')
+      el.textContent = el.dataset.en
+      if (dot) el.prepend(dot)
+    })
+  }
+  setInterval(() => fetch('/api/health', { cache: 'no-store' }).then((r) => { if (r.ok) location.reload() }).catch(() => {}), 3000)
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# runtime data: database, secret key, uploads, user brains
+data/
+brains/
+.env
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# frontend
+node_modules/
+frontend/dist/
+
+# editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# claude code local settings
+.claude/settings.local.json

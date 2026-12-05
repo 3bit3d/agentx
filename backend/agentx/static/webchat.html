@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Chat</title>
+<style>
+  :root { --c: #4680FF; --ink: #1D2630; --soft: #5B6B79; --line: #E7EAEE; --bg: #F8F9FA; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #fff;
+         display: flex; flex-direction: column; font-size: 14px; }
+  header { background: var(--c); color: #fff; padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
+  header .dot { width: 9px; height: 9px; border-radius: 50%; background: #9AE6B4; box-shadow: 0 0 0 3px rgba(255,255,255,.25); }
+  header .dot.off { background: #CBD5E0; }
+  header b { font-size: 15px; font-weight: 600; }
+  header small { display: block; opacity: .85; font-size: 12px; }
+  #log { flex: 1; overflow-y: auto; padding: 16px; background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 82%; padding: 9px 12px; border-radius: 14px; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; }
+  .them { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; align-self: flex-start; }
+  .me { background: var(--c); color: #fff; border-bottom-right-radius: 4px; align-self: flex-end; }
+  .pending { opacity: .6; }
+  .typing { align-self: flex-start; color: var(--soft); font-size: 12px; padding: 2px 4px; }
+  .err { align-self: center; color: #DC2626; font-size: 12px; }
+  form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: #fff; }
+  textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit;
+             max-height: 120px; outline: none; }
+  textarea:focus { border-color: var(--c); }
+  button { border: 0; border-radius: 10px; background: var(--c); color: #fff; padding: 0 16px; font: inherit; font-weight: 600;
+           cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  footer { text-align: center; font-size: 11px; color: var(--soft); padding: 0 0 8px; background: #fff; }
+</style>
+</head>
+<body>
+<header><span class="dot" id="dot"></span><div><b id="title">Chat</b><small id="sub">Thường trả lời trong vài phút</small></div></header>
+<div id="log" aria-live="polite"></div>
+<form id="f"><textarea id="t" rows="1" placeholder="Nhập tin nhắn…" aria-label="Tin nhắn"></textarea><button id="b">Gửi</button></form>
+<footer>Chạy bằng AgentX</footer>
+<script>
+(() => {
+  const KEY = "__KEY__", base = "/api/public/web/" + KEY, store = "agentx.visitor." + KEY;
+  let visitor = localStorage.getItem(store);
+  if (!visitor) {
+    const a = new Uint8Array(18); crypto.getRandomValues(a);
+    visitor = Array.from(a, (x) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"[x % 64]).join("");
+    localStorage.setItem(store, visitor);
+  }
+  const log = document.getElementById("log"), box = document.getElementById("t"), btn = document.getElementById("b");
+  let last = 0, waiting = 0, typingEl = null;
+  const add = (text, cls) => { const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text;
+    log.insertBefore(d, typingEl); log.scrollTop = log.scrollHeight; return d; };
+  const note = (text) => { const d = document.createElement("div"); d.className = "err"; d.textContent = text; log.appendChild(d);
+    log.scrollTop = log.scrollHeight; };
+
+  fetch(base + "/config").then((r) => r.json()).then((c) => {
+    document.title = c.title; document.getElementById("title").textContent = c.title;
+    document.documentElement.style.setProperty("--c", c.color || "#4680FF");
+    document.getElementById("dot").className = "dot" + (c.online ? "" : " off");
+    if (!c.online) document.getElementById("sub").textContent = "Để lại tin nhắn, chúng tôi sẽ trả lời sớm";
+    if (c.greeting) { const g = document.createElement("div"); g.className = "msg them"; g.textContent = c.greeting; log.prepend(g); }
+  });
+
+  async function poll() {
+    try {
+      const r = await fetch(base + "/messages?v=" + visitor + "&after=" + last);
+      const d = await r.json();
+      for (const m of d.messages) {
+        last = Math.max(last, m.id);
+        const mine = log.querySelector(".me.pending");
+        if (m.from === "me" && mine) { mine.classList.remove("pending"); continue; }
+        add(m.text, m.from === "me" ? "me" : "them");
+      }
+      if (d.typing && !typingEl) { typingEl = document.createElement("div"); typingEl.className = "typing";
+        typingEl.textContent = "Đang soạn tin…"; log.appendChild(typingEl); log.scrollTop = log.scrollHeight; }
+      if (!d.typing && typingEl) { typingEl.remove(); typingEl = null; }
+    } catch (e) { /* offline: try again on the next tick */ }
+    setTimeout(poll, waiting > Date.now() ? 1200 : 4000);
+  }
+
+  document.getElementById("f").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = ""; btn.disabled = true;
+    add(text, "me pending");
+    try {
+      const r = await fetch(base + "/messages", { method: "POST", headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ visitor, text }) });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); note(d.detail || "Chưa gửi được, thử lại nhé."); }
+      waiting = Date.now() + 90000;
+    } catch (err) { note("Mất kết nối, thử lại nhé."); }
+    btn.disabled = false; box.focus();
+  });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("f").requestSubmit(); } });
+  poll();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agentx",
+      "runtimeExecutable": "C:/Users/My computer/Desktop/AgentX/.venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "agentx"],
+      "cwd": "backend",
+      "port": 8787
+    },
+    {
+      "name": "agentx-web-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "frontend",
+      "port": 5173
+    }
+  ]
+}
