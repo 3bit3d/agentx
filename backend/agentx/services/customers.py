@@ -424,6 +424,18 @@ class CustomerService:
         ok = await self.deliver(conv, account, text, "human")
         return {"ok": ok, "conversation": self.repo.conversation(vid)}
 
+    async def send(self, vid: int, text: str) -> dict[str, Any]:
+        """A message the owner's own scheduled job or assistant sends into an existing conversation.
+        Unlike ``reply`` the bot keeps answering afterwards."""
+        conv, account = self._conv_and_account(vid)
+        text = text.strip()
+        if not text:
+            raise AppError("Tin nhắn trống")
+        if not account or not account.get("enabled"):
+            raise AppError("Kênh của cuộc trò chuyện này đang tắt")
+        ok = await self.deliver(conv, account, text, "ai")
+        return {"ok": ok, "conversation": self.repo.conversation(vid)}
+
     async def send_draft(self, vid: int, text: str | None = None) -> dict[str, Any]:
         conv, account = self._conv_and_account(vid)
         body = (text if text is not None else conv["draft"]).strip()

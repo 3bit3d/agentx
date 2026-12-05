@@ -33,3 +33,22 @@ def test_connection_tools(container):
 
     ok, out = _call(container, "customer_conversations", {"limit": 5})
     assert ok and "Lan" in out and "còn hàng không ạ" in out
+
+
+def test_customer_send(container, monkeypatch):
+    from agentx.channels import CHANNELS
+    sent = []
+
+    async def fake_send(account, chat_id, text, meta):
+        sent.append((chat_id, text))
+        return "m1"
+
+    monkeypatch.setattr(CHANNELS["zalo_personal"], "send", fake_send)
+    acc = container.customers.create_account("zalo_personal", "Zalo shop", None, {}, {})
+    cid = container.customers.find_or_create_customer(acc["id"], "u1", "Lan")
+    conv = container.customers.open_conversation(acc["id"], "u1", cid, "Lan", "auto")
+
+    ok, out = _call(container, "customer_send", {"conversation_id": conv["id"], "text": "Bản tin hôm nay"})
+    assert ok and "Đã gửi tin cho Lan" in out and sent == [("u1", "Bản tin hôm nay")]
+    assert container.customers.messages(conv["id"])[-1]["text"] == "Bản tin hôm nay"
+    assert not _call(container, "customer_send", {"conversation_id": 999, "text": "x"})[0]

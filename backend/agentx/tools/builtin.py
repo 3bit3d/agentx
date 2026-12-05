@@ -41,6 +41,7 @@ SUMMARY_VI = {
     "connections_status": "Xem tình trạng mọi kết nối: kênh khách (Zalo, Messenger, website…), ứng dụng nối qua MCP (Composio, GitHub, Notion…), Telegram của bạn và các mô hình AI.",
     "connection_check": "Kiểm tra lại ngay một kết nối (kênh khách hoặc ứng dụng MCP như Composio) và báo kết quả.",
     "customer_conversations": "Xem các cuộc trò chuyện gần đây với khách và vài tin nhắn mới nhất.",
+    "customer_send": "Gửi tin nhắn cho khách trong một cuộc trò chuyện đã có (Zalo, Messenger, Telegram, website…).",
     "run_command": "Chạy lệnh shell trong thư mục bộ não (chỉ ở chế độ Toàn quyền).",
 }
 
@@ -245,6 +246,16 @@ def register_builtin(c: "Container") -> None:
                 out.append(f"    {m['sender']}: {str(m['text'])[:200]}")
         return "\n".join(out)
 
+    async def customer_send(ctx, a):
+        vid = int(a["conversation_id"])
+        res = await c.customer_bots.send(vid, a["text"])
+        conv = res["conversation"] or {}
+        who = conv.get("customer_name") or conv.get("title") or f"#{vid}"
+        if res["ok"]:
+            return f"Đã gửi tin cho {who} qua {conv.get('account_name') or 'kênh'}."
+        failed = next((m for m in reversed(c.customers.messages(vid)) if m.get("status") == "failed"), None)
+        raise ValueError(f"Không gửi được cho {who}: {(failed or {}).get('error') or 'lỗi kênh'}")
+
     defs: list[tuple[str, str, dict, str, Any, str]] = [
         ("datetime_now", "Current local date and time.", schema({}), "read", now, "core"),
         ("brain_search", "Full-text search over the notes of the current brain.",
@@ -295,6 +306,10 @@ def register_builtin(c: "Container") -> None:
                                    "unread_only, limit (max 30).",
          schema({"account_id": {"type": "integer"}, "unread_only": {"type": "boolean"}, "limit": {"type": "integer"}}, []),
          "read", customer_conversations, "connections"),
+        ("customer_send", "Send a text message to a customer in an existing conversation through its channel "
+                          "(Zalo, Messenger, Telegram, website chat…). conversation_id from customer_conversations. "
+                          "Only when the owner asked for it.",
+         schema({"conversation_id": {"type": "integer"}, "text": S}), "write", customer_send, "connections"),
         ("run_command", "Run a shell command inside the brain folder (Full access mode only).",
          schema({"command": S, "timeout": {"type": "number"}}, ["command"]), "danger", run_command, "system"),
     ]
