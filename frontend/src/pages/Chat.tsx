@@ -6,7 +6,7 @@ import { alpha } from '@mui/material/styles'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSnackbar } from 'notistack'
 import { Add, Call, CloseCircle, DocumentDownload, Edit2, Paperclip2, SearchNormal1, Send2, Share, Star1, Stop, Trash, Profile2User } from 'iconsax-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, follow, http, type StreamEvent } from '../api/client'
 import type { Agent, ChatMessage, ChatSession, Reaction, ToolTrace } from '../api/types'
@@ -30,6 +30,7 @@ interface LiveTurn { text: string; tools: ToolTrace[]; error?: string; model?: s
 interface Pending { text: string; attachments: string[] }
 
 const IMAGE = /\.(png|jpe?g|webp|gif)$/i
+const DEFAULT_AGENT = '-'
 const SLASH = [
   ['/new', 'Cuộc trò chuyện mới'], ['/stop', 'Dừng câu trả lời'], ['/retry', 'Trả lời lại câu cuối'],
   ['/compact', 'Tóm tắt phần cũ cho gọn ngữ cảnh'], ['/agent <slug>', 'Đổi trợ lý cho cuộc này'],
@@ -81,6 +82,18 @@ export default function Chat() {
     enabled: !!sessionId,
   })
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.get<Agent[]>('/agents') })
+
+  // Which assistant's chats the list shows: 'all', DEFAULT_AGENT (AgentX itself) or an agent slug.
+  const [agentFilter, setAgentFilterState] = useState<string>(() => localStorage.getItem('agentx.chat.agent') || 'all')
+  const setAgentFilter = (v: string) => { setAgentFilterState(v); localStorage.setItem('agentx.chat.agent', v) }
+  const agentBySlug = new Map((agents.data ?? []).map((a) => [a.slug, a]))
+  const agentKey = (s: ChatSession) => s.agent || DEFAULT_AGENT
+  const counts = new Map<string, number>()
+  for (const s of sessions.data ?? []) counts.set(agentKey(s), (counts.get(agentKey(s)) ?? 0) + 1)
+  // a filter on an assistant that was deleted and has no chats left falls back to all
+  const filter = agentFilter === 'all' || agentFilter === DEFAULT_AGENT || agentBySlug.has(agentFilter) || counts.has(agentFilter) ? agentFilter : 'all'
+  const shownSessions = (sessions.data ?? []).filter((s) => filter === 'all' || agentKey(s) === filter)
+  const filterAgent = filter === 'all' || filter === DEFAULT_AGENT ? undefined : filter
 
   const scrollDown = useCallback(() => {
     requestAnimationFrame(() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }))
@@ -305,9 +318,28 @@ export default function Chat() {
       {dialog}
       <Paper sx={{ width: 300, flexShrink: 0, display: { xs: 'none', md: 'flex' }, flexDirection: 'column', border: 1, borderColor: 'divider', borderRadius: 3, overflow: 'hidden' }} elevation={0}>
         <Box sx={{ p: 2 }}>
-          <Button fullWidth variant="contained" startIcon={<Add size={18} color="currentColor" />} onClick={() => newChat()}>{t('Cuộc trò chuyện mới')}</Button>
+          <Button fullWidth variant="contained" startIcon={<Add size={18} color="currentColor" />} onClick={() => newChat(filterAgent)}>
+            {filterAgent ? t('Cuộc mới với {name}', { name: agentBySlug.get(filterAgent)?.name ?? filterAgent }) : t('Cuộc trò chuyện mới')}
+          </Button>
           <TextField size="small" fullWidth placeholder={t('Tìm trong lịch sử…')} value={search} onChange={(e) => setSearch(e.target.value)} sx={{ mt: 1.5 }}
             slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchNormal1 size={16} color="currentColor" /></InputAdornment> } }} />
+          {search.trim().length <= 1 && (
+            <Stack direction="row" role="tablist" aria-label={t('Lọc theo trợ lý')} sx={{ gap: 0.75, flexWrap: 'wrap', mt: 1.5 }}>
+              {[
+                { key: 'all', label: t('Tất cả'), icon: null as ReactNode, n: sessions.data?.length ?? 0 },
+                { key: DEFAULT_AGENT, label: 'AgentX', icon: <Box sx={{ display: 'flex', pl: 0.5 }}><XMark size={16} /></Box>, n: counts.get(DEFAULT_AGENT) ?? 0 },
+                ...[...new Set([...(agents.data ?? []).map((a) => a.slug), ...[...counts.keys()].filter((k) => k !== DEFAULT_AGENT)])].map((slug) => {
+                  const a = agentBySlug.get(slug)
+                  return { key: slug, label: a?.name ?? slug, icon: <AgentAvatar agent={a ?? { name: slug, color: '', avatar: '' }} size={20} />, n: counts.get(slug) ?? 0 }
+                }),
+              ].map((f) => (
+                <Chip key={f.key} role="tab" aria-selected={filter === f.key} size="small" icon={f.icon ? <>{f.icon}</> : undefined}
+                  label={f.n ? `${f.label} · ${f.n}` : f.label} onClick={() => setAgentFilter(f.key)}
+                  color={filter === f.key ? 'primary' : 'default'} variant={filter === f.key ? 'filled' : 'outlined'}
+                  sx={{ maxWidth: '100%', '& .MuiChip-icon': { ml: 0.25 } }} />
+              ))}
+            </Stack>
+          )}
         </Box>
         <Divider />
         <List sx={{ flex: 1, overflow: 'auto', p: 1 }}>
@@ -317,9 +349,18 @@ export default function Chat() {
                 <ListItemText primary={h.title || t('Không tên')} secondary={<span dangerouslySetInnerHTML={{ __html: h.snippet.replace(/</g, '&lt;').replace(/&lt;(\/?)mark>/g, '<$1mark>') }} />} />
               </ListItemButton>
             ))
-            : (sessions.data ?? []).map((s) => (
-              <ListItemButton key={s.id} selected={s.id === sessionId} onClick={() => navigate(`/chat/${s.id}`)} sx={{ mb: 0.25, '&:hover .row-actions': { display: 'flex' }, '&.Mui-selected': { bgcolor: alpha('#4680FF', 0.1) } }}>
-                <ListItemText primary={<Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+            : shownSessions.length === 0 && sessions.data
+              ? <Typography variant="body2" color="text.secondary" sx={{ p: 2, textAlign: 'center' }}>{t('Chưa có cuộc trò chuyện nào')}</Typography>
+            : shownSessions.map((s) => (
+              <ListItemButton key={s.id} selected={s.id === sessionId} onClick={() => navigate(`/chat/${s.id}`)} sx={{ mb: 0.25, gap: 1.25, '&:hover .row-actions': { display: 'flex' }, '&.Mui-selected': { bgcolor: alpha('#4680FF', 0.1) } }}>
+                <Tooltip title={s.agent ? agentBySlug.get(s.agent)?.name ?? s.agent : 'AgentX'} placement="left">
+                  <Box sx={{ display: 'flex', width: 28, justifyContent: 'center', flexShrink: 0 }}>
+                    {s.agent
+                      ? <AgentAvatar agent={agentBySlug.get(s.agent) ?? { name: s.agent, color: '', avatar: '' }} size={28} />
+                      : <XMark size={24} />}
+                  </Box>
+                </Tooltip>
+                <ListItemText sx={{ minWidth: 0 }} primary={<Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                   {s.pinned && <Star1 size={13} color="#E58A00" variant="Bold" />}
                   <Typography noWrap sx={{ fontWeight: 500 }}>{s.title || t('Cuộc trò chuyện mới')}</Typography>
                   {s.running && <CircularProgress size={10} />}

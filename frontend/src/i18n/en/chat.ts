@@ -136,5 +136,9 @@ const en: Record<string, string> = {
   'Tự duyệt mọi yêu cầu': 'Approve every request',
   'Bật thì ở chế độ Tự động, trợ lý chạy lệnh và mở web luôn, không hỏi. Hợp cho lịch chạy lúc bạn vắng mặt. Chế độ Chỉ đọc vẫn bị chặn.': 'When on, in Auto mode the assistant runs commands and opens the web without asking. Useful for schedules that run while you are away. Read-only mode is still blocked.',
   'Trợ lý có thể chạy bất kỳ lệnh nào trên máy này mà không hỏi, kể cả xoá tệp. Chỉ bật khi bạn tin các agent và lịch đang chạy.': 'The assistant can run any command on this machine without asking, including deleting files. Turn this on only if you trust the agents and schedules that run.',
+  'Cuộc mới với {name}': 'New chat with {name}',
+  'Lọc theo trợ lý': 'Filter by assistant',
+  'Tất cả': 'All',
+  'Chưa có cuộc trò chuyện nào': 'No conversations yet',
 }
 export default en
