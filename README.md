@@ -8,7 +8,7 @@
 
 Một bộ não ghi nhớ mọi thứ, những trợ lý biết làm việc, chatbot trả lời khách 24/7 và các việc tự chạy theo lịch, tất cả trong một ứng dụng.
 
-<img src="docs/images/brain.gif" width="560" alt="Quả cầu nơ-ron: bộ não của AgentX" />
+<img src="docs/images/brain.gif" width="600" alt="Quả cầu nơ-ron: bộ não của AgentX" />
 
 </div>
 
@@ -197,7 +197,7 @@ Cấu trúc:
 
 ```
 backend/agentx/   FastAPI + SQLite: engines (Claude Code, Codex, API), công cụ, dịch vụ, kênh, máy chủ MCP nội bộ
-frontend/src/     React 19 + MUI + TanStack Query + Three.js
+frontend/src/     React 19 + MUI + TanStack Query
 brains/           bộ não của bạn (markdown), không nằm trong mã nguồn
 data/             database, khoá bí mật, nhật ký, không nằm trong mã nguồn
 ```

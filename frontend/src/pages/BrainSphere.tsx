@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import type { GraphData } from '../api/types'
-import { NeuralSphere } from '../components/NeuralSphere'
+import { NetworkSphere, SPHERE_COLORS } from '../components/NetworkSphere'
 import { Markdown } from '../components/ui'
 import { t } from '../i18n'
 import { useColorMode } from '../theme/ColorMode'
@@ -13,20 +13,20 @@ import { useColorMode } from '../theme/ColorMode'
 // Panels and text over the sphere, one set per theme. Light mode sits on the page colour with a violet sphere.
 const SKIN = {
   dark: {
-    bg: '#000', ink: '#fff', soft: '#d8ccff', hint: 'rgba(220,210,255,.55)', field: 'rgba(255,255,255,.06)', fieldBorder: 'rgba(200,180,255,.25)',
+    bg: 'radial-gradient(circle at 50% 48%, #1a1533 0%, #0b0a14 70%)', ink: '#fff', soft: '#d8ccff', hint: 'rgba(220,210,255,.55)', field: 'rgba(255,255,255,.06)', fieldBorder: 'rgba(200,180,255,.25)',
     glass: { bgcolor: 'rgba(14,10,30,.62)', backdropFilter: 'blur(10px)', border: '1px solid rgba(180,160,255,.18)', color: '#EDE6FF', borderRadius: 3 },
-    dots: ['#b9a4ff', '#9f8bff', '#d4b8ff', '#8f9cff', '#c79bff', '#ffb8e6', '#a5b4ff'],
+    dots: SPHERE_COLORS.dark,
   },
   light: {
-    bg: '#F8F9FA', ink: '#1D2630', soft: '#6d4dff', hint: 'rgba(29,38,48,.5)', field: '#fff', fieldBorder: 'rgba(109,77,255,.25)',
+    bg: 'radial-gradient(circle at 50% 48%, rgba(91,108,255,.08), #fff 62%)', ink: '#1D2630', soft: '#6d4dff', hint: 'rgba(29,38,48,.5)', field: '#fff', fieldBorder: 'rgba(109,77,255,.25)',
     glass: { bgcolor: 'rgba(255,255,255,.8)', backdropFilter: 'blur(10px)', border: '1px solid rgba(109,77,255,.16)', color: '#1D2630', borderRadius: 3, boxShadow: '0 4px 24px rgba(80,60,180,.08)' },
-    dots: ['#6d4dff', '#5a3ee6', '#8a5cf6', '#4f63e8', '#9b4dd8', '#d9468f', '#5b6cff'],
+    dots: SPHERE_COLORS.light,
   },
 }
 
 export default function BrainSphere() {
   const host = useRef<HTMLDivElement>(null)
-  const sphere = useRef<NeuralSphere | null>(null)
+  const sphere = useRef<NetworkSphere | null>(null)
   const navigate = useNavigate()
   const { mode } = useColorMode()
   const skin = SKIN[mode]
@@ -41,7 +41,7 @@ export default function BrainSphere() {
 
   useEffect(() => {
     if (!host.current) return
-    const s = new NeuralSphere(host.current, mode)
+    const s = new NetworkSphere(host.current, mode)
     s.onHover = (id, x, y) => setHover(id ? { id, x, y } : null)
     s.onSelect = (id) => setSelected(id)
     sphere.current = s
@@ -60,7 +60,7 @@ export default function BrainSphere() {
 
   const stats = graph.data?.stats
   return (
-    <Box sx={{ position: 'relative', height: 'calc(100vh - 98px)', borderRadius: 3, overflow: 'hidden', bgcolor: skin.bg, border: mode === 'light' ? 1 : 0, borderColor: 'divider' }}>
+    <Box sx={{ position: 'relative', height: 'calc(100vh - 98px)', borderRadius: 3, overflow: 'hidden', background: skin.bg, border: mode === 'light' ? 1 : 0, borderColor: 'divider' }}>
       <Box ref={host} sx={{ position: 'absolute', inset: 0 }} />
 
       <Paper elevation={0} sx={{ ...GLASS, position: 'absolute', top: 16, left: 16, p: 2, width: 290 }}>
