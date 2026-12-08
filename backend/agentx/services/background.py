@@ -16,13 +16,17 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from agentx.brain.knowledge import MemoryStore, WorkflowStore
-from agentx.services import cron, feedback
+from agentx.services import cron, limits, feedback
 
 if TYPE_CHECKING:
     from agentx.container import Container
 
 log = logging.getLogger("agentx.background")
 MAX_FAILS = 3
+# A run missed while AgentX was off is made up when it comes back, unless the next regular run is this close:
+# a daily news brief missed yesterday must not go out at 8:10 and again at 9:00.
+LATE_AFTER = 120            # seconds past its time before a run counts as missed (ticks run every 30 s)
+SKIP_IF_NEXT_WITHIN = 3 * 3600
 
 
 class TaskDispatcher:
@@ -36,6 +40,9 @@ class TaskDispatcher:
                   "Work on your own until done. Finish with a short report: what you did, results, "
                   "and anything the owner must decide.")
         ok, text = await self.c.chat_service.complete(prompt, task["brain"], task["agent"], "task", f"task:{task['id']}")
+        if not ok and limits.is_limit_error(text):
+            self._wait_for_limit(task, text)
+            return
         attempts = (task.get("attempts") or 0) + 1
         verdict: dict[str, Any] | None = None
         agent = self.c.agent_service.get_agent(task["brain"], task["agent"]) if ok and task.get("agent") else None
@@ -66,6 +73,16 @@ class TaskDispatcher:
         self.c.bus.publish("tasks.changed", {"id": task["id"]})
         if task.get("agent"):
             self.c.agent_service.changed(task["agent"])
+
+    def _wait_for_limit(self, task: dict[str, Any], text: str) -> None:
+        """Back to the queue until the plan window resets; not a failure."""
+        when = limits.resume_at(text, self.c.plan.current())
+        self.c.tasks.update(task["id"], status="queued", run_after=when, started_at=None,
+                            error=f"Hết hạn mức gói, tự chạy lại lúc {datetime.fromtimestamp(when):%H:%M %d/%m}")
+        self.c.notify("task", f"Nhiệm vụ #{task['id']} chờ hạn mức gói: {task['title']}",
+                      f"Gói AI đã hết hạn mức. Nhiệm vụ tự chạy lại lúc {datetime.fromtimestamp(when):%H:%M %d/%m}.\n\n{text[:300]}",
+                      f"/tasks?task={task['id']}")
+        self.c.bus.publish("tasks.changed", {"id": task["id"]})
 
     async def tick(self) -> int:
         if self.paused:
@@ -106,6 +123,9 @@ class Scheduler:
         self.c.schedules.update(s["id"], last_run_at=time.time(), last_status="running")
         prompt = f"# Scheduled job: {s['name']}\n\n{s['prompt']}"
         ok, text = await self.c.chat_service.complete(prompt, s["brain"], s["agent"], "schedule", f"schedule:{s['id']}")
+        if not ok and limits.is_limit_error(text):
+            await self._wait_for_limit(s, text)
+            return ok, text
         fails = 0 if ok else self.fails.get(s["id"], 0) + 1
         self.fails[s["id"]] = fails
         fields: dict[str, Any] = {"last_status": "ok" if ok else f"failed: {text[:200]}"}
@@ -117,6 +137,19 @@ class Scheduler:
         self.c.schedules.update(s["id"], **fields)
         self.c.bus.publish("schedules.changed", {"id": s["id"]})
         return ok, text
+
+    async def _wait_for_limit(self, s: dict[str, Any], text: str) -> None:
+        """Run again when the plan window resets, unless the next regular run comes first. Not a failure."""
+        when = limits.resume_at(text, self.c.plan.current())
+        current = (self.c.schedules.get(s["id"]) or s).get("next_run_at")
+        fields: dict[str, Any] = {"last_status": f"waiting: hết hạn mức gói, chạy lại lúc {datetime.fromtimestamp(when):%H:%M %d/%m}"}
+        if s.get("once") or not current or when < float(current):
+            fields.update(next_run_at=when, enabled=1)
+        self.c.schedules.update(s["id"], **fields)
+        self.c.notify("schedule", f"Lịch '{s['name']}' chờ hạn mức gói",
+                      f"Gói AI đã hết hạn mức. Lịch tự chạy lại lúc {datetime.fromtimestamp(when):%H:%M %d/%m}.\n\n{text[:300]}",
+                      "/tasks?tab=schedules")
+        self.c.bus.publish("schedules.changed", {"id": s["id"]})
 
     async def tick(self) -> int:
         now = time.time()
@@ -130,6 +163,16 @@ class Scheduler:
                 nxt = cron.next_run(s["cron"], datetime.now()).timestamp()
             except cron.CronError:
                 self.c.schedules.update(s["id"], enabled=0, last_status="invalid cron")
+                continue
+            missed = float(s.get("next_run_at") or now)
+            if now - missed > LATE_AFTER and nxt - now < SKIP_IF_NEXT_WITHIN:
+                log.info("schedule %s missed its %s run; the next one is at %s, so it is skipped", s["id"],
+                         datetime.fromtimestamp(missed).isoformat(timespec="minutes"),
+                         datetime.fromtimestamp(nxt).isoformat(timespec="minutes"))
+                self.c.schedules.update(s["id"], next_run_at=nxt, last_status=(
+                    f"skipped: bỏ lượt lỡ lúc {datetime.fromtimestamp(missed):%H:%M %d/%m} vì lượt "
+                    f"{datetime.fromtimestamp(nxt):%H:%M %d/%m} đã sắp tới"))
+                self.c.bus.publish("schedules.changed", {"id": s["id"]})
                 continue
             self.c.schedules.update(s["id"], next_run_at=nxt)
             asyncio.create_task(self.run_schedule(s))
@@ -201,9 +244,11 @@ class LearnService:
         except json.JSONDecodeError:
             items = []
         saved = []
-        for item in items[:5]:
-            if isinstance(item, dict) and item.get("title") and item.get("body"):
-                saved.append(store.save(str(item["title"])[:80], str(item["body"]), item.get("type", "fact")))
+        with self.c.learn_rounds.round(brain, "memory", "Học từ các cuộc trò chuyện", "memory") as info:
+            for item in items[:5]:
+                if isinstance(item, dict) and item.get("title") and item.get("body"):
+                    saved.append(store.save(str(item["title"])[:80], str(item["body"]), item.get("type", "fact")))
+            info["title"] = "Ký ức mới: " + ", ".join(s["title"] for s in saved)
         if saved:
             self.c.notify("learn", f"Đã học thêm {len(saved)} ký ức mới", "\n".join(s["title"] for s in saved), "/memory")
         self.c.settings.set("learning.last_run", {"at": time.time(), "saved": len(saved)})
@@ -219,6 +264,9 @@ async def background_loop(c: "Container") -> None:
             await c.scheduler.tick()
             await c.watches.tick()
             await c.backup.tick()
+            await c.owner.tick()
+            await c.autopilot.tick()
+            await c.pr_watch.tick()
             if c.settings.get("learning.auto") and time.time() - last_learn > 6 * 3600:
                 last_learn = time.time()
                 asyncio.create_task(c.learner.learn(c.settings.get("active_brain"), since_hours=6))

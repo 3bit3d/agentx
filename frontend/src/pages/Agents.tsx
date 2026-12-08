@@ -14,6 +14,7 @@ import { EmptyState, Markdown, PageHeader, fmtNumber, timeAgo, useConfirm } from
 import { AgentAvatar, STATE } from '../components/agents/AgentAvatar'
 import { AgentDetail, type DetailTab } from '../components/agents/AgentDetail'
 import { AgentEditor, EMPTY_AGENT } from '../components/agents/AgentEditor'
+import { BundleButtons } from '../components/agents/BundleButtons'
 import { t } from '../i18n'
 
 /** How much of today's token budget is used, as a thin bar on the card (nothing when there is no limit). */
@@ -65,6 +66,7 @@ function AgentsTab() {
         <Typography color="text.secondary" sx={{ flex: 1 }}>
           {agents.data ? (needs ? t('{n} trợ lý · {w} đang làm · {r} cần bạn duyệt', { n: agents.data.length, w: working, r: needs }) : t('{n} trợ lý · {w} đang làm', { n: agents.data.length, w: working })) : ''}
         </Typography>
+        <BundleButtons scope="agents" />
         <Button variant="contained" startIcon={<Add size={18} color="currentColor" />} onClick={() => setEdit({ ...EMPTY_AGENT })}>{t('Trợ lý mới')}</Button>
       </Stack>
       {agents.data?.length === 0 && <EmptyState icon={<Profile2User size={26} color="currentColor" />} title={t('Chưa có trợ lý')} text={t('Tạo trợ lý chuyên trách với prompt, model, kỹ năng và ngân sách riêng.')} />}

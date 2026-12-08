@@ -27,6 +27,8 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from agentx.brain.knowledge import AgentStore
 from agentx.channels import CHANNELS, ChannelError, Inbound, split_text
 from agentx.channels.base import set_secret_writer
@@ -156,6 +158,7 @@ class CustomerService:
         self._listeners: dict[int, tuple[str, asyncio.Task]] = {}
         self.status: dict[int, str] = {}
         self.typing: set[int] = set()
+        self._owner_tasks: set[asyncio.Task] = set()
         # channels whose tokens rotate (Zalo OA) store each new pair through this
         set_secret_writer(lambda aid, updates: self.repo.update_account(aid, secrets=updates))
 
@@ -175,8 +178,32 @@ class CustomerService:
         self.c.notify("customer", title, body[:500], f"/inbox?c={conv['id']}")
 
     # ---- inbound -------------------------------------------------------------------------------
+    async def hear(self, url: str) -> str:
+        """A customer's voice message as text, or a note that it could not be heard."""
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                r = await client.get(url)
+                r.raise_for_status()
+            if len(r.content) > 24 * 1024 * 1024:
+                raise ValueError("tệp quá lớn")
+            name = url.split("?")[0].rsplit("/", 1)[-1] or "voice.m4a"
+            heard = (await self.c.voice.transcribe(r.content, name if "." in name else name + ".m4a")).text.strip()
+            if heard:
+                return f"🎤 {heard}"
+        except Exception as exc:  # noqa: BLE001 - the message still arrives, marked as unheard
+            log.warning("voice message not transcribed: %s", exc)
+        return "🎤 [Khách gửi tin nhắn thoại, AgentX chưa nghe được. Hãy nghe trong app.]"
+
     async def receive(self, account: dict[str, Any], ev: Inbound) -> dict[str, Any] | None:
+        if ev.audio_url and not ev.staff:
+            ev.text = await self.hear(ev.audio_url)
         if not ev.text.strip():
+            return None
+        if not ev.staff and self.c.owner.is_owner(account["id"], ev.chat_id):
+            # you, from your own chat app: AgentX answers as your assistant, the customer bot stays out
+            task = asyncio.create_task(self.c.owner.handle(account, ev))
+            self._owner_tasks.add(task)
+            task.add_done_callback(self._owner_tasks.discard)
             return None
         bot = self.repo.bot(account.get("bot_id"))
         conf = bot_config(bot["config"] if bot else None)

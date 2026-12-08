@@ -36,7 +36,7 @@ class TaskRepo:
     def update(self, tid: int, **fields: Any) -> None:
         allowed = {k: v for k, v in fields.items()
                    if k in {"title", "goal", "status", "priority", "agent", "result", "error", "started_at", "finished_at",
-                                "score", "judge_note", "attempts"}}
+                                "score", "judge_note", "attempts", "run_after"}}
         if allowed:
             sets = ", ".join(f"{k}=?" for k in allowed)
             self.db.execute(f"UPDATE tasks SET {sets} WHERE id=?", (*allowed.values(), tid))
@@ -48,8 +48,8 @@ class TaskRepo:
         """Atomically move the oldest queued task to running."""
         with self.db.connect() as c:
             row = c.execute(
-                "SELECT id FROM tasks WHERE status='queued' ORDER BY "
-                "CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, id LIMIT 1"
+                "SELECT id FROM tasks WHERE status='queued' AND (run_after IS NULL OR run_after<=?) ORDER BY "
+                "CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, id LIMIT 1", (time.time(),)
             ).fetchone()
             if not row:
                 return None

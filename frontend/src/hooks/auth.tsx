@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import { api } from '../api/client'
 import type { User } from '../api/types'
 
-interface AuthStatus { needs_setup: boolean; open?: boolean; user: User | null; assistant_name: string }
+interface AuthStatus { needs_setup: boolean; setup_token?: boolean; open?: boolean; user: User | null; assistant_name: string }
 interface AuthCtx { status?: AuthStatus; loading: boolean; refresh: () => Promise<unknown>; logout: () => Promise<void> }
 
 const Ctx = createContext<AuthCtx | null>(null)

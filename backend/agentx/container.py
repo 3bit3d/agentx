@@ -6,6 +6,7 @@ feature stays a module that can be tested in isolation.
 from __future__ import annotations
 
 import logging
+import secrets
 from typing import Any
 
 from agentx.brain.vault import BrainRegistry
@@ -18,6 +19,8 @@ from agentx.repositories.chat_repo import ChatRepo
 from agentx.repositories.connections_repo import ConnectionsRepo
 from agentx.repositories.customer_repo import CustomerRepo
 from agentx.repositories.settings_repo import SettingsRepo
+from agentx.services.pr_watch import PrWatch
+from agentx.services.realtime_call import RealtimeCalls
 from agentx.services.voice import VoiceService
 from agentx.repositories.users_repo import UsersRepo
 from agentx.repositories.work_repo import AuditRepo, InboxRepo, ScheduleRepo, TaskRepo, UsageRepo, WebhookRepo
@@ -33,6 +36,12 @@ from agentx.services.shares import ShareService
 from agentx.services.watch import WatchService
 from agentx.services.connections import ConnectionService
 from agentx.services.customers import CustomerService
+from agentx.plugins import PluginService
+from agentx.services.learn_rounds import LearnRounds
+from agentx.services.owner import OwnerChannels
+from agentx.services.plan_accounts import PlanAccounts
+from agentx.services.webpush import WebPush
+from agentx.services.autopilot import Autopilot
 from agentx.services.runs import RunManager
 from agentx.services.teams import TeamService
 from agentx.repositories.team_repo import TeamRunRepo
@@ -45,6 +54,23 @@ log = logging.getLogger("agentx")
 
 
 class Container:
+    def _cli_token(self) -> str:
+        """A key for the ``agentx`` command on this machine, kept in the data folder next to the database: whoever
+        can read it can already read everything AgentX stores. Accepted only from this machine."""
+        path = self.config.data_dir / "cli-token"
+        try:
+            token = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            token = ""
+        if len(token) < 32:
+            token = secrets.token_urlsafe(32)
+            path.write_text(token, encoding="ascii")
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+        return token
+
     def __init__(self, config: Settings) -> None:
         self.config = config
         config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -53,6 +79,7 @@ class Container:
         self.bus = EventBus()
         self.settings = SettingsRepo(self.db, self.box)
         self.users = UsersRepo(self.db, config.session_days, self.box)
+        self.cli_token = self._cli_token()
         self.chat = ChatRepo(self.db)
         self.tasks = TaskRepo(self.db)
         self.schedules = ScheduleRepo(self.db)
@@ -80,6 +107,9 @@ class Container:
         register_code_tools(self)
         self.connection_service = ConnectionService(self)
         self.tools.add_provider(self.connection_service.tools)
+        self.plugins = PluginService(self)
+        self.tools.add_provider(self.plugins.tools)
+        self.plugins.reload()
 
         self.runs = RunManager()
         self.chat_service = ChatService(self)
@@ -90,15 +120,22 @@ class Container:
         self.workflows = WorkflowRunner(self)
         self.teams = TeamService(self)
         self.voice = VoiceService(self)
+        self.calls = RealtimeCalls(self)
         self.code = CodeService(self)
+        self.pr_watch = PrWatch(self)
         self.plan = PlanMeters(self)
         self.watches = WatchService(self)
         self.shares = ShareService(self)
         self.backup = BrainBackup(self)
         self.improver = Improver(self)
         self.learner = LearnService(self)
+        self.learn_rounds = LearnRounds(self)
+        self.plan_accounts = PlanAccounts(self)
+        self.webpush = WebPush(self)
+        self.autopilot = Autopilot(self)
         self.telegram = TelegramChannel(self)
         self.customer_bots = CustomerService(self)
+        self.owner = OwnerChannels(self)
 
         # The MCP hub lets CLI engines (Claude Code, Codex) call AgentX tools. Tokens are per run
         # mode so a CLI turn in "suggest" mode cannot reach write tools through the hub.
@@ -120,13 +157,7 @@ class Container:
         self.bus.publish("inbox", {"id": item_id, "kind": kind, "title": title, "link": link})
 
     async def push(self, kind: str, title: str, body: str, link: str = "") -> None:
-        """Notification box, and the owner's Telegram too when that channel is on: for things meant to reach
-        you away from the screen (reminders, watched pages, scheduled results)."""
+        """Notification box, plus your chat apps (Telegram and the chats you marked as yourself): for things meant
+        to reach you away from the screen. During quiet hours the chat apps get one summary afterwards."""
         self.notify(kind, title, body, link)
-        conf = self.settings.get("channels.telegram") or {}
-        if conf.get("enabled") and conf.get("token"):
-            for chat_id in conf.get("allowed_chat_ids") or []:
-                try:
-                    await self.telegram.send(int(chat_id), (title + "\n\n" + body).strip())
-                except Exception as exc:  # the notification box already has it
-                    log.warning("telegram push failed: %s", exc)
+        await self.owner.push(kind, title, body)

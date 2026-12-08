@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 from typing import Any
 
 from fastapi import Depends, Request
@@ -31,7 +32,11 @@ def is_local(request: Request) -> bool:
 
 def token_user(request: Request, c: Container) -> dict[str, Any] | None:
     token = request.cookies.get(COOKIE) or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-    return c.users.user_for_token(token) if token else None
+    if not token:
+        return None
+    if is_local(request) and hmac.compare_digest(token, c.cli_token):
+        return {**(c.users.first() or GUEST), "cli": True}  # the agentx command on this machine
+    return c.users.user_for_token(token)
 
 
 def open_mode(request: Request, c: Container) -> bool:

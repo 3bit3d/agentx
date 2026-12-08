@@ -1,0 +1,40 @@
+# AgentX on a server with HTTPS. Fill in .env (see docs/deploy.md), then: docker compose up -d --build
+services:
+  agentx:
+    build: .
+    restart: unless-stopped
+    environment:
+      # who may create the first account on this server
+      AGENTX_SETUP_TOKEN: ${AGENTX_SETUP_TOKEN:?Đặt AGENTX_SETUP_TOKEN trong file .env}
+      # requests come through Caddy below; AgentX itself is not published on any port
+      FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - agentx-data:/data
+
+  # A second AgentX with its own brains, agents and accounts (a private workspace for another person).
+  # Remove the # on these lines and add a matching block in deploy/Caddyfile.
+  # agentx-lan:
+  #   build: .
+  #   restart: unless-stopped
+  #   environment:
+  #     AGENTX_SETUP_TOKEN: ${AGENTX_SETUP_TOKEN_LAN:?Đặt AGENTX_SETUP_TOKEN_LAN trong file .env}
+  #     FORWARDED_ALLOW_IPS: "*"
+  #   volumes:
+  #     - agentx-lan-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      AGENTX_DOMAIN: ${AGENTX_DOMAIN:?Đặt AGENTX_DOMAIN trong file .env}
+      AGENTX_DOMAIN_LAN: ${AGENTX_DOMAIN_LAN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [agentx]
+
+volumes:
+  agentx-data:
+  # agentx-lan-data:
+  caddy-data:

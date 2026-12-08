@@ -35,6 +35,8 @@ log = logging.getLogger(__name__)
 BRIDGE = Path(__file__).resolve().parents[3] / "tools" / "zalo-personal"
 GROUPS = "Riêng và nhóm khi được tag"
 PRIVATE_ONLY = "Chỉ tin nhắn riêng"
+FRIEND_ASK = "Để tôi tự đồng ý"
+FRIEND_AUTO = "Tự đồng ý mọi lời mời"
 KICKED = (3000, 3003)  # another Zalo Web session opened / Zalo closed ours
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -81,11 +83,13 @@ class ZaloPersonalChannel(Channel):
     fields = [
         Field("session", "Phiên đăng nhập", "Tạo bằng cách quét mã QR, không nhập tay"),
         Field("reply_scope", "Trả lời ở đâu", secret=False, required=False, options=[PRIVATE_ONLY, GROUPS]),
+        Field("auto_friend", "Lời mời kết bạn", secret=False, required=False, options=[FRIEND_ASK, FRIEND_AUTO]),
     ]
     setup = [
         "Đây là cách KHÔNG chính thức: Zalo có thể khoá tài khoản dùng nó. Nên dùng một nick Zalo bán hàng riêng, đừng dùng nick chính.",
         "Bấm Quét mã QR, rồi mở Zalo trên điện thoại › biểu tượng QR › quét và xác nhận đăng nhập.",
         "Tin bạn tự nhắn từ điện thoại vẫn hiện trong Hộp thư, và bot tạm nhường cuộc đó cho bạn.",
+        "Tin nhắn thoại của khách được AgentX nghe và chép ra chữ (dùng bộ nhận giọng nói trong Giọng nói) để bot trả lời.",
         "Zalo chỉ cho một phiên Zalo Web mỗi tài khoản: mở Zalo Web ở nơi khác thì AgentX tạm ngừng 30 phút rồi mới nối lại.",
         "Cần Node.js trên máy chạy AgentX. Lần đầu AgentX tự cài thư viện zca-js (mã nguồn mở) từ npm.",
     ]
@@ -106,7 +110,10 @@ class ZaloPersonalChannel(Channel):
     def parse(self, m: dict[str, Any], account: dict[str, Any], me: str) -> Inbound | None:
         sent = self._sent.setdefault(int(account.get("id") or 0), Recent(300))
         text = str(m.get("text") or "").strip()
-        if not text and m.get("attachment"):
+        voice = str(m.get("voice") or "")
+        if voice and not m.get("self"):
+            text = "[Tin nhắn thoại]"
+        elif not text and m.get("attachment"):
             if "sticker" in str(m.get("msgType") or ""):
                 return None
             text = "[Khách gửi một tệp đính kèm]"
@@ -117,37 +124,64 @@ class ZaloPersonalChannel(Channel):
             if m.get("self") or account["config"].get("reply_scope") != GROUPS or me not in (m.get("mentions") or []):
                 return None
             return Inbound(f"g{thread}:{sender}", sender, text, str(m.get("name") or ""), str(m.get("msgId") or ""),
-                           meta={"group": thread})
+                           meta={"group": thread}, audio_url=voice if voice.startswith("https://") else "")
         if m.get("self"):
             # the bot's own reply coming back, or the owner typing on the phone: the bot steps aside
             if sent.has(str(m.get("msgId") or "")) or sent.has(f"{thread}\n{text}"):
                 return None
             return Inbound(thread, thread, text, "", str(m.get("msgId") or ""), staff=True)
-        return Inbound(thread, sender or thread, text, str(m.get("name") or ""), str(m.get("msgId") or ""))
+        return Inbound(thread, sender or thread, text, str(m.get("name") or ""), str(m.get("msgId") or ""),
+                       audio_url=voice if voice.startswith("https://") else "")
 
-    async def send(self, account: dict[str, Any], chat_id: str, text: str, meta: dict[str, Any]) -> str:
+    async def _call(self, account: dict[str, Any], cmd: dict[str, Any], what: str) -> dict[str, Any]:
+        """One command to the running bridge, answered by a "sent" or "failed" line with the same id."""
         proc = self._procs.get(int(account["id"]))
         if not proc or proc.returncode is not None or not proc.stdin:
             raise ChannelError("Zalo cá nhân chưa kết nối (xem trạng thái kênh)")
+        rid = uuid.uuid4().hex
+        fut = self._waiting[rid] = asyncio.get_running_loop().create_future()
+        try:
+            proc.stdin.write((json.dumps({"id": rid, **cmd}, ensure_ascii=False) + "\n").encode())
+            await proc.stdin.drain()
+            result = await asyncio.wait_for(fut, 30)
+        except asyncio.TimeoutError as exc:
+            raise ChannelError(f"Zalo không trả lời ({what}) sau 30 giây") from exc
+        finally:
+            self._waiting.pop(rid, None)
+        if result.get("event") == "failed":
+            raise ChannelError(str(result.get("message") or f"Zalo từ chối ({what})"))
+        return result
+
+    async def send(self, account: dict[str, Any], chat_id: str, text: str, meta: dict[str, Any]) -> str:
         group = chat_id.startswith("g")
         thread = chat_id[1:].split(":")[0] if group else chat_id
         sent = self._sent.setdefault(int(account["id"]), Recent(300))
         sent.seen(f"{thread}\n{text.strip()}")
-        rid = uuid.uuid4().hex
-        fut = self._waiting[rid] = asyncio.get_running_loop().create_future()
-        try:
-            proc.stdin.write((json.dumps({"id": rid, "cmd": "send", "thread": thread, "group": group, "text": text},
-                                         ensure_ascii=False) + "\n").encode())
-            await proc.stdin.drain()
-            result = await asyncio.wait_for(fut, 30)
-        except asyncio.TimeoutError as exc:
-            raise ChannelError("Zalo không xác nhận đã gửi sau 30 giây") from exc
-        finally:
-            self._waiting.pop(rid, None)
-        if result.get("event") == "failed":
-            raise ChannelError(str(result.get("message") or "Zalo không nhận tin"))
+        result = await self._call(account, {"cmd": "send", "thread": thread, "group": group, "text": text}, "gửi tin")
         sent.seen(str(result.get("msgId") or ""))
         return str(result.get("msgId") or "")
+
+    async def find_user(self, account: dict[str, Any], phone: str) -> dict[str, str]:
+        """The Zalo account behind a phone number (only when its owner allows being found by phone)."""
+        digits = "".join(ch for ch in phone if ch.isdigit())
+        if digits.startswith("84"):
+            digits = "0" + digits[2:]
+        if not 9 <= len(digits) <= 11:
+            raise ChannelError(f"Số điện thoại không hợp lệ: {phone}")
+        user = (await self._call(account, {"cmd": "find", "phone": digits}, "tìm số điện thoại")).get("user") or {}
+        if not user.get("uid"):
+            raise ChannelError(f"Không tìm thấy tài khoản Zalo của số {digits}")
+        return {"uid": str(user["uid"]), "name": str(user.get("name") or ""), "phone": digits}
+
+    async def accept_friend(self, account: dict[str, Any], uid: str) -> None:
+        await self._call(account, {"cmd": "accept", "uid": uid}, "đồng ý kết bạn")
+
+    async def _accept_quietly(self, account: dict[str, Any], uid: str) -> None:
+        await asyncio.sleep(3)  # a person does not accept within a second
+        try:
+            await self.accept_friend(account, uid)
+        except ChannelError as exc:
+            log.warning("zalo accept friend %s: %s", uid, exc)
 
     async def listen(self, account: dict[str, Any], emit: Emit, set_status: Callable[[str], None]) -> None:
         aid = int(account["id"])
@@ -172,6 +206,9 @@ class ZaloPersonalChannel(Channel):
                     fut = self._waiting.get(str(msg.get("id")))
                     if fut and not fut.done():
                         fut.set_result(msg)
+                elif kind == "friend_request":
+                    if account["config"].get("auto_friend") == FRIEND_AUTO and msg.get("uid"):
+                        asyncio.get_running_loop().create_task(self._accept_quietly(account, str(msg["uid"])))
                 elif kind == "message":
                     ev = self.parse(msg, account, me)
                     if ev:

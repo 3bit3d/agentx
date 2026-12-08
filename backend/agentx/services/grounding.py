@@ -13,7 +13,9 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from agentx.brain.documents import extract_text, is_document
 from agentx.brain.vault import Vault
+from agentx.core.errors import AppError
 
 NEVER = {"memory", "agents", "workflows", "skills", "inbox", ".trash"}
 CHUNK = 1500
@@ -41,6 +43,20 @@ def allowed_folders(folders: list[str]) -> list[str]:
     return out
 
 
+_DOC_CACHE: dict[str, tuple[float, int, str]] = {}
+
+
+def _document_text(p) -> str:
+    """A PDF, Word or Excel file's text, kept until the file changes (parsing a PDF per message is slow)."""
+    st = p.stat()
+    hit = _DOC_CACHE.get(str(p))
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    text = extract_text(p)
+    _DOC_CACHE[str(p)] = (st.st_mtime, st.st_size, text)
+    return text
+
+
 def chunks(vault: Vault, folders: list[str]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     seen = 0
@@ -49,7 +65,8 @@ def chunks(vault: Vault, folders: list[str]) -> list[tuple[str, str]]:
             base = vault.resolve(folder)
         except Exception:
             continue
-        files = [base] if base.is_file() else sorted(base.rglob("*.md")) + sorted(base.rglob("*.txt"))
+        files = [base] if base.is_file() else (sorted(base.rglob("*.md")) + sorted(base.rglob("*.txt"))
+                                               + sorted(f for f in base.rglob("*") if is_document(f)))
         for p in files:
             if seen >= MAX_FILES:
                 return out
@@ -58,8 +75,8 @@ def chunks(vault: Vault, folders: list[str]) -> list[tuple[str, str]]:
                 continue
             seen += 1
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+                text = _document_text(p) if is_document(p) else p.read_text(encoding="utf-8", errors="replace")
+            except (OSError, AppError):
                 continue
             text = re.sub(r"^---\n.*?\n---\n", "", text, flags=re.S)
             for part in re.split(r"\n(?=#{1,3} )", text):

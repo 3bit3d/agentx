@@ -1,5 +1,5 @@
 import {
-  Alert, Box, Button, ButtonBase, Chip, CircularProgress, Divider, IconButton, InputAdornment, List, ListItemButton,
+  Alert, AvatarGroup, Box, Button, ButtonBase, Chip, CircularProgress, Divider, IconButton, InputAdornment, List, ListItemButton,
   ListItemText, Menu, MenuItem, MenuList, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -19,14 +19,18 @@ import { ShareDialog } from '../components/share/ShareDialog'
 import { PlanChip } from '../components/PlanMeter'
 import { MarksRail, PinBar } from '../components/chat/Rail'
 import { AgentAvatar, STATE } from '../components/agents/AgentAvatar'
+import { GroupDialog } from '../components/chat/GroupDialog'
 import { CallPanel } from '../components/voice/CallPanel'
+import { LiveCallPanel } from '../components/voice/LiveCallPanel'
 import { MicButton } from '../components/voice/MicButton'
 import { useVoiceOptions } from '../voice/options'
 import { t } from '../i18n'
 
+const ROUTED: Record<string, string> = { fast: 'nhanh', main: 'chính', deep: 'mạnh' }
+
 type Mode = 'suggest' | 'auto' | 'full'
 type SessionDetail = ChatSession & { messages: ChatMessage[]; active_run: string | null }
-interface LiveTurn { text: string; tools: ToolTrace[]; error?: string; model?: string }
+interface LiveTurn { text: string; tools: ToolTrace[]; error?: string; model?: string; name?: string }
 interface Pending { text: string; attachments: string[] }
 
 const IMAGE = /\.(png|jpe?g|webp|gif)$/i
@@ -44,6 +48,8 @@ export default function Chat() {
   const [searchParams] = useSearchParams()
   const draftAgent = sessionId ? null : searchParams.get('agent') || null
   const draftProject = sessionId ? null : searchParams.get('project') || null
+  const draftMembers = sessionId ? [] : (searchParams.get('members') || '').split(',').filter(Boolean)
+  const [grouping, setGrouping] = useState(false)
   const qc = useQueryClient()
   const { enqueueSnackbar } = useSnackbar()
   const { confirm, dialog } = useConfirm()
@@ -118,9 +124,14 @@ export default function Chat() {
     let failed = false
     closeStream.current = follow(`/chat/runs/${rid}/events`, (ev: StreamEvent) => {
       if (ev.type === 'error') failed = true
+      if (ev.type === 'saved' && ev.agent) { setPending(null); qc.invalidateQueries({ queryKey: ['session', sid] }) }
       setLive((cur) => {
         const t = cur ?? { text: '', tools: [] }
         switch (ev.type) {
+          // a group chat: each agent's answer is its own bubble; a finished one is saved and shown from the server
+          case 'agent_turn': return { text: '', tools: [], name: ev.name as string }
+          case 'agent_pass': return { text: '', tools: [] }
+          case 'saved': return ev.agent ? { text: '', tools: [] } : t
           case 'start': return { ...t, model: `${ev.provider}${ev.model ? ' · ' + ev.model : ''}` }
           case 'text': return { ...t, text: t.text + (ev.text as string) }
           case 'tool_call': return t.tools.some((x) => x.id === ev.id) ? t : { ...t, tools: [...t.tools, { id: ev.id as string, name: ev.name as string, args: ev.args as Record<string, unknown> }] }
@@ -164,16 +175,17 @@ export default function Chat() {
     qc.setQueryData<SessionDetail>(['session', sessionId], (d) => d && { ...d, messages: d.messages.map((m) => (m.id === id ? { ...m, ...change } : m)) })
 
   /** Open an empty draft; nothing is stored until the first message is sent. */
-  const newChat = (agent?: string | null, project?: string | null) => {
+  const newChat = (agent?: string | null, project?: string | null, members?: string[]) => {
     const q = new URLSearchParams()
-    if (agent) q.set('agent', agent)
+    if (members?.length) q.set('members', members.join(','))
+    else if (agent) q.set('agent', agent)
     if (project) q.set('project', project)
     const qs = q.toString()
     navigate(qs ? `/chat?${qs}` : '/chat')
   }
   /** Store the draft as a real chat: called by the first message (or a voice call that starts speaking). */
   const createSession = async () => {
-    const s = await api.post<ChatSession>('/chat/sessions', { agent: draftAgent, project_id: draftProject, model: draftPick.model, effort: draftPick.effort })
+    const s = await api.post<ChatSession>('/chat/sessions', { agent: draftAgent, project_id: draftProject, model: draftPick.model, effort: draftPick.effort, members: draftMembers })
     qc.invalidateQueries({ queryKey: ['sessions'] })
     navigate(`/chat/${s.id}`, { replace: true })
     return s
@@ -325,6 +337,15 @@ export default function Chat() {
   const compacted = session.data?.compact_count ?? 0
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
   const currentAgent = agents.data?.find((a) => a.slug === (sessionId ? session.data?.agent : draftAgent))
+  const members = (sessionId ? session.data?.members ?? [] : draftMembers).map((m) => agentBySlug.get(m) ?? { slug: m, name: m, color: '', avatar: '', role: '' } as Agent)
+  const isGroup = members.length >= 2
+  const setMembers = async (picked: string[]) => {
+    setGrouping(false)
+    if (!sessionId) { newChat(null, draftProject, picked); return }
+    await api.patch(`/chat/sessions/${sessionId}`, { members: picked, agent: null })
+    qc.invalidateQueries({ queryKey: ['session', sessionId] })
+    qc.invalidateQueries({ queryKey: ['sessions'] })
+  }
   const slashHints = text.startsWith('/') && !text.includes(' ') ? SLASH.filter(([c]) => c.startsWith(text)) : []
   const busy = !!runId || !!pending
 
@@ -385,9 +406,11 @@ export default function Chat() {
               ? <Typography variant="body2" color="text.secondary" sx={{ p: 2, textAlign: 'center' }}>{t('Chưa có cuộc trò chuyện nào')}</Typography>
             : shownSessions.map((s) => (
               <ListItemButton key={s.id} selected={s.id === sessionId} onClick={() => navigate(`/chat/${s.id}`)} sx={{ mb: 0.25, gap: 1.25, '&:hover .row-actions': { display: 'flex' }, '&.Mui-selected': { bgcolor: alpha('#4680FF', 0.1) } }}>
-                <Tooltip title={s.agent ? agentBySlug.get(s.agent)?.name ?? s.agent : 'AgentX'} placement="left">
+                <Tooltip title={s.members?.length ? s.members.map((m) => agentBySlug.get(m)?.name ?? m).join(', ') : s.agent ? agentBySlug.get(s.agent)?.name ?? s.agent : 'AgentX'} placement="left">
                   <Box sx={{ display: 'flex', width: 28, justifyContent: 'center', flexShrink: 0 }}>
-                    {s.agent
+                    {s.members?.length
+                      ? <Profile2User size={22} color="currentColor" variant="Bulk" />
+                      : s.agent
                       ? <AgentAvatar agent={agentBySlug.get(s.agent) ?? { name: s.agent, color: '', avatar: '' }} size={28} />
                       : <XMark size={24} />}
                   </Box>
@@ -410,11 +433,25 @@ export default function Chat() {
       <Paper elevation={0} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', border: 1, borderColor: 'divider', borderRadius: 3, overflow: 'hidden' }}>
         <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', px: 2.5, py: 1.5, borderBottom: 1, borderColor: 'divider' }}>
           <Typography variant="h5" noWrap sx={{ flex: 1 }}>{session.data?.title || t('Cuộc trò chuyện mới')}</Typography>
-          <Button size="small" color="secondary" variant="outlined" startIcon={currentAgent ? <AgentAvatar agent={currentAgent} size={22} status={currentAgent.status} /> : <Profile2User size={16} color="currentColor" />} onClick={(e) => setAgentMenu(e.currentTarget)} sx={{ borderColor: 'divider' }}>
-            {currentAgent?.name ?? 'AgentX'}
-          </Button>
+          {isGroup
+            ? (
+              <Button size="small" color="secondary" variant="outlined" onClick={() => setGrouping(true)} sx={{ borderColor: 'divider' }}
+                startIcon={<AvatarGroup max={4} sx={{ '& .MuiAvatar-root': { width: 22, height: 22, fontSize: 11, border: 0 } }}>{members.map((a) => <AgentAvatar key={a.slug} agent={a} size={22} />)}</AvatarGroup>}>
+                {t('Nhóm {n} trợ lý', { n: members.length })}
+              </Button>
+            )
+            : (
+              <Button size="small" color="secondary" variant="outlined" startIcon={currentAgent ? <AgentAvatar agent={currentAgent} size={22} status={currentAgent.status} /> : <Profile2User size={16} color="currentColor" />} onClick={(e) => setAgentMenu(e.currentTarget)} sx={{ borderColor: 'divider' }}>
+                {currentAgent?.name ?? 'AgentX'}
+              </Button>
+            )}
+          {grouping && <GroupDialog agents={agents.data ?? []} initial={members.map((a) => a.slug)} onClose={() => setGrouping(false)} onDone={setMembers} />}
           <Menu anchorEl={agentMenu} open={!!agentMenu} onClose={() => setAgentMenu(null)}>
             <MenuItem onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: null }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } else newChat(null, draftProject) }}>{t('AgentX (mặc định)')}</MenuItem>
+            <MenuItem onClick={() => { setAgentMenu(null); setGrouping(true) }}>
+              <Box sx={{ mr: 1.5, display: 'flex', width: 30, justifyContent: 'center' }}><Profile2User size={20} color="currentColor" /></Box>
+              <ListItemText primary={t('Nhóm chat nhiều trợ lý…')} secondary={t('Các trợ lý trả lời lần lượt, gọi nhau bằng @tên')} />
+            </MenuItem>
             {(agents.data ?? []).map((a) => (
               <MenuItem key={a.slug} onClick={async () => { setAgentMenu(null); if (sessionId) { await api.patch(`/chat/sessions/${sessionId}`, { agent: a.slug }); qc.invalidateQueries({ queryKey: ['session', sessionId] }) } else newChat(a.slug, draftProject) }}>
                 <Box sx={{ mr: 1.5, display: 'flex' }}><AgentAvatar agent={a} size={30} status={a.status} /></Box>
@@ -455,7 +492,7 @@ export default function Chat() {
               )}
               <Message id={m.id} role={m.role} content={m.content} tools={m.meta.tools} attachments={m.meta.attachments}
                 error={m.meta.error} pinned={m.pinned} reaction={m.reaction} busy={busy}
-                meta={m.role === 'assistant' ? [m.meta.model, timeAgo(m.created_at)].filter(Boolean).join(' · ') : timeAgo(m.created_at)}
+                meta={m.role === 'assistant' ? [m.meta.agent_name, m.meta.model && (m.meta.routed ? t('{model} (tự chọn: {tier})', { model: m.meta.model, tier: t(ROUTED[m.meta.routed] ?? m.meta.routed) }) : m.meta.model), timeAgo(m.created_at)].filter(Boolean).join(' · ') : timeAgo(m.created_at)}
                 onQuote={(q) => { setQuote(q); input.current?.focus() }}
                 onPin={(v) => pin(m, v)} onReact={(r) => react(m, r)}
                 onEdit={m.role === 'user' ? () => editMessage(m) : undefined}
@@ -465,7 +502,7 @@ export default function Chat() {
             </Box>
           ))}
           {pending && <Message role="user" content={pending.text} attachments={pending.attachments} />}
-          {(live || pending) && <Message role="assistant" content={live?.text ?? ''} tools={live?.tools} streaming meta={live?.model} />}
+          {(live || pending) && <Message role="assistant" content={live?.text ?? ''} tools={live?.tools} streaming meta={[live?.name, live?.model].filter(Boolean).join(' · ')} />}
           {live?.error && <Alert severity="error" sx={{ mb: 2 }}>{live.error}</Alert>}
         </Box>
         <MarksRail messages={messages} />
@@ -473,7 +510,10 @@ export default function Chat() {
 
         {call && (
           <Box sx={{ p: 2, borderTop: 1, borderColor: 'divider' }}>
-            <CallPanel onUtterance={sayInCall} liveText={live?.text ?? null} running={!!runId} error={live?.error} onClose={() => setCall(false)} />
+            {voiceOptions.data?.settings.call_mode === 'realtime'
+              ? <LiveCallPanel ensureSession={async () => sessionId ?? (await createSession()).id} mode={mode} onClose={() => setCall(false)}
+                  onChanged={() => { qc.invalidateQueries({ queryKey: ['session'] }); qc.invalidateQueries({ queryKey: ['sessions'] }) }} />
+              : <CallPanel onUtterance={sayInCall} liveText={live?.text ?? null} running={!!runId} error={live?.error} onClose={() => setCall(false)} />}
           </Box>
         )}
         <Box sx={{ p: 2, borderTop: 1, borderColor: 'divider', position: 'relative', display: call ? 'none' : undefined }}>
@@ -505,7 +545,7 @@ export default function Chat() {
             </Stack>
           )}
           <TextField fullWidth multiline maxRows={8} inputRef={input} value={text}
-            placeholder={dictating && !text ? dictating : suggestion && !text ? `${suggestion}   ⇥ Tab` : t('Nhắn cho {name}…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)', { name: currentAgent?.name ?? 'AgentX' })}
+            placeholder={dictating && !text ? dictating : suggestion && !text ? `${suggestion}   ⇥ Tab` : isGroup ? t('Nhắn cho cả nhóm, gõ @tên để gọi riêng một trợ lý…') : t('Nhắn cho {name}…  (Enter gửi · Shift+Enter xuống dòng · Esc dừng)', { name: currentAgent?.name ?? 'AgentX' })}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Tab' && suggestion && !text) { e.preventDefault(); setText(suggestion); setSuggestion('') }

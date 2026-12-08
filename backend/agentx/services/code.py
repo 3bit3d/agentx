@@ -5,9 +5,11 @@ through explicit file actions, and those take a checkpoint first so they can be 
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 from agentx.code.checkpoints import Checkpoints
 from agentx.code.files import ProjectFiles
 from agentx.code.github import GitHub, GitHubError, parse_repo
-from agentx.code.gitcmd import GitError
-from agentx.code.gitops import Repo, clone
+from agentx.code.gitcmd import GitError, git
+from agentx.code.gitops import Repo, auth_args, clone
 from agentx.code.terminal import Terminals
 from agentx.core.errors import AppError, NotFound
 
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from agentx.container import Container
 
 MAX_CHECKPOINTS_SHOWN = 100
+WORKTREE = "worktree:"  # projects.origin of a separate branch folder: worktree:<parent project id>
 
 
 def remove_tree(path: Path) -> None:
@@ -37,6 +40,13 @@ def remove_tree(path: Path) -> None:
         fn(p)
 
     shutil.rmtree(path, onexc=unlock) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=unlock)
+
+
+def branch_slug(name: str) -> str:
+    """A git branch word from any title: 'Sửa trang chủ' -> 'sua-trang-chu'."""
+    plain = unicodedata.normalize("NFKD", name.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch)).lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:30].strip("-")
 
 
 def slug(name: str) -> str:
@@ -62,11 +72,18 @@ class CodeService:
         self.home = c.config.data_dir / "projects"
 
     # ---- projects ----------------------------------------------------------------------------
+    @staticmethod
+    def _shape(r: Any) -> dict:
+        p = dict(r)
+        origin = p.get("origin") or ""
+        p["parent"] = origin.removeprefix(WORKTREE) if origin.startswith(WORKTREE) else ""
+        return p
+
     def list(self) -> list[dict]:
         rows = self.c.db.query("SELECT * FROM projects ORDER BY opened_at DESC")
         out = []
         for r in rows:
-            p = dict(r)
+            p = self._shape(r)
             p["exists"] = Path(p["path"]).is_dir()
             out.append(p)
         return out
@@ -75,7 +92,7 @@ class CodeService:
         r = self.c.db.one("SELECT * FROM projects WHERE id=?", (pid,))
         if not r:
             raise NotFound("Không tìm thấy dự án")
-        return dict(r)
+        return self._shape(r)
 
     def root(self, pid: str) -> Path:
         p = Path(self.project(pid)["path"])
@@ -255,3 +272,108 @@ class CodeService:
             return await gh.create_pull(*repo, head=st["branch"], base=base, title=title, body=body, draft=draft)
         except (GitHubError, GitError) as exc:
             raise AppError(str(exc)) from exc
+
+
+    # ---- separate branches (git worktrees) -----------------------------------------------------
+    # A worktree is a second folder of the same repository on its own branch, so the AI can work on one job
+    # without touching the files you are editing. AgentX lists it as a project of its own (origin worktree:<id>),
+    # which gives it files, checkpoints, git, a terminal and chats for free.
+    def _wt_dir(self, pid: str) -> Path:
+        return self.c.config.data_dir / "worktrees" / pid
+
+    async def _main_repo(self, pid: str) -> tuple[dict, Path]:
+        parent = self.project(pid)
+        if parent["parent"]:
+            raise AppError("Đây đã là một nhánh riêng. Tạo nhánh riêng từ dự án gốc.")
+        root = self.root(pid)
+        if not await Repo(root).is_repo():
+            raise AppError("Dự án chưa dùng git. Bật git ở thẻ Git trước.")
+        if not await Repo(root).log(1):
+            raise AppError("Dự án chưa có commit nào. Commit một lần rồi tạo nhánh riêng.")
+        return parent, root
+
+    async def add_worktree(self, pid: str, name: str = "") -> dict:
+        parent, root = await self._main_repo(pid)
+        short = branch_slug(name) or "viec"
+        tag = uuid.uuid4().hex[:5]
+        branch, dest = f"agentx/{short}-{tag}", self._wt_dir(pid) / f"{short}-{tag}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await git("worktree", "add", "-b", branch, str(dest), "HEAD", cwd=str(root))
+        except GitError as exc:
+            raise AppError(f"Không tạo được nhánh riêng: {exc}") from exc
+        return self._insert(dest, f"{parent['name']} · {name.strip()[:40] or short}", WORKTREE + pid)
+
+    async def pr_worktree(self, pid: str, number: int, ref: str) -> dict:
+        """A folder on a pull request's branch, fresh from GitHub (AgentX owns it, so it is reset each time)."""
+        parent, root = await self._main_repo(pid)
+        url = await Repo(root).remote_url()
+        token = self.github_token()
+        dest = self._wt_dir(pid) / f"pr-{number}"
+        await git(*auth_args(token, url), "fetch", "--quiet", "origin",
+                  f"+refs/heads/{ref}:refs/remotes/origin/{ref}", cwd=str(root), timeout=300)
+        if (dest / ".git").exists():
+            await git("reset", "--hard", "--quiet", f"origin/{ref}", cwd=str(dest))
+            await git("clean", "-fdq", cwd=str(dest))
+        else:
+            if dest.exists():  # left over from a run that broke halfway
+                remove_tree(dest)
+            await git("worktree", "prune", cwd=str(root), check=False)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            await git("worktree", "add", "-B", f"agentx/pr-{number}", str(dest), f"origin/{ref}", cwd=str(root))
+        return self._insert(dest, f"{parent['name']} · PR #{number}", WORKTREE + pid)
+
+    async def push_to(self, wid: str, ref: str) -> str:
+        root = self.root(wid)
+        url = await Repo(root).remote_url()
+        res = await git(*auth_args(self.github_token(), url), "push", "origin", f"HEAD:refs/heads/{ref}",
+                        cwd=str(root), timeout=300)
+        return (res.out + res.err).strip()
+
+    async def remove_worktree(self, wid: str, force: bool = False) -> None:
+        wt = self.project(wid)
+        if not wt["parent"]:
+            raise AppError("Đây không phải nhánh riêng")
+        path = Path(wt["path"])
+        if path.is_dir():
+            st = await Repo(path).status()
+            dirty = len(st.get("files") or [])
+            if dirty and not force:
+                raise AppError(f"Nhánh riêng còn {dirty} thay đổi chưa commit", 409)
+            try:
+                main = self.root(wt["parent"])
+                await git("worktree", "remove", "--force", str(path), cwd=str(main))
+            except (AppError, NotFound, GitError):
+                remove_tree(path)
+        with contextlib.suppress(AppError, NotFound, GitError):
+            await git("worktree", "prune", cwd=str(self.root(wt["parent"])))
+        self.forget(wid)
+
+    async def merge_worktree(self, wid: str) -> dict:
+        """Bring the branch into the main folder's current branch. Uncommitted work is committed first,
+        and the main folder gets a checkpoint, so the merge can be undone."""
+        wt = self.project(wid)
+        if not wt["parent"]:
+            raise AppError("Đây không phải nhánh riêng")
+        main_id = wt["parent"]
+        wt_repo, main = Repo(self.root(wid)), self.repo(main_id)
+        st = await wt_repo.status()
+        if st.get("files"):
+            await wt_repo.commit(f"AgentX: {wt['name']}")
+        branch = (await wt_repo.status())["branch"]
+        target = (await main.status())["branch"]
+        if (await main.status()).get("files"):
+            raise AppError(f"Thư mục chính còn thay đổi chưa commit trên nhánh {target}. Commit hoặc bỏ chúng trước khi gộp.")
+        await self.checkpoint(main_id, f"Trước khi gộp {branch}")
+        root = str(self.root(main_id))
+        known = (await git("config", "user.email", cwd=root, check=False)).out.strip()
+        ident = [] if known else ["-c", "user.name=AgentX", "-c", "user.email=agentx@localhost"]
+        res = await git(*ident, "merge", "--no-ff", "--no-edit", branch, cwd=root, check=False)
+        if res.code:
+            conflict = (await git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=root, check=False)).code == 0
+            await git("merge", "--abort", cwd=root, check=False)
+            detail = (res.out + res.err).strip()[-400:]
+            raise AppError(f"Gộp bị xung đột, đã huỷ gộp. Chi tiết: {detail}" if conflict
+                           else f"Không gộp được: {detail}")
+        self.c.bus.publish("code.changed", {"project": main_id})
+        return {"branch": branch, "into": target}

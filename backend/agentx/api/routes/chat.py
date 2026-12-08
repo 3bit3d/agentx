@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from agentx.api.deps import brain_name, current_user, get_container
 from agentx.api.sse import sse
+from agentx.brain.knowledge import AgentStore
 from agentx.container import Container
 from agentx.core.errors import AppError, NotFound
 from agentx.engines.providers import PROVIDERS
@@ -23,6 +24,7 @@ class NewSession(BaseModel):
     brain: str | None = None
     project_id: str | None = None
     effort: str = Field("", pattern="^(|low|medium|high|xhigh|max)$")
+    members: list[str] = Field([], max_length=8)  # two or more agents: a group chat
 
 
 class SessionPatch(BaseModel):
@@ -32,6 +34,7 @@ class SessionPatch(BaseModel):
     pinned: bool | None = None
     project_id: str | None = None
     effort: str | None = Field(None, pattern="^(|low|medium|high|xhigh|max)$")
+    members: list[str] | None = Field(None, max_length=8)
 
 
 class Send(BaseModel):
@@ -75,11 +78,27 @@ def create_session(body: NewSession, c: Container = Depends(get_container)):
     if body.project_id:
         c.code.project(body.project_id)  # 404 when it does not exist
     _check_model(body.model)
-    s = c.chat.create_session(brain_name(c, body.brain), body.title, body.agent, body.model, body.project_id)
+    brain = brain_name(c, body.brain)
+    members = _check_members(c, brain, body.members)
+    s = c.chat.create_session(brain, body.title, None if members else body.agent, body.model, body.project_id, members)
     if body.effort:
         c.chat.update_session(s["id"], effort=body.effort)
         s = c.chat.get_session(s["id"])
     return s
+
+
+def _check_members(c: Container, brain: str, members: list[str] | None) -> list[str]:
+    """The agents of a group chat: real agents of this brain, no repeats. Fewer than two is a normal chat."""
+    if not members:
+        return []
+    known = {a["slug"] for a in AgentStore(c.brains.get(brain)).list()}
+    out = list(dict.fromkeys(m for m in members if m))
+    missing = [m for m in out if m not in known]
+    if missing:
+        raise AppError("Không có trợ lý: " + ", ".join(missing))
+    if len(out) == 1:
+        raise AppError("Nhóm chat cần ít nhất hai trợ lý")
+    return out
 
 
 def _check_model(spec: str | None) -> None:
@@ -102,6 +121,8 @@ def patch_session(sid: str, body: SessionPatch, c: Container = Depends(get_conta
     if fields.get("project_id"):
         c.code.project(fields["project_id"])
     _check_model(fields.get("model"))
+    if "members" in fields:
+        fields["members"] = _check_members(c, _session(c, sid)["brain"], fields["members"])
     c.chat.update_session(sid, **fields)
     return c.chat.get_session(sid)
 

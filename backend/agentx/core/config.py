@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     background_workers: int = 2
     scheduler_tick_seconds: int = 30
     enable_background: bool = True
+    # On a server (Docker, VPS): the first account can only be made by someone who knows this token, so a stranger
+    # who finds a fresh install cannot claim it. Empty on a personal machine.
+    setup_token: str = ""
 
     @property
     def db_path(self) -> Path:

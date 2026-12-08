@@ -220,3 +220,39 @@ def test_whisper_prompt_is_a_sentence_in_the_spoken_language():
     assert E.whisper_prompt("AgentX", "vi") == "Câu nói gửi trợ lý AgentX, viết đúng chính tả tiếng Việt có dấu."
     assert E.whisper_prompt("AgentX", "en").startswith("A message to the assistant AgentX")
     assert E.whisper_prompt("", "vi") == ""
+
+
+def test_elevenlabs_key_voices_and_fallback(client, container, monkeypatch):
+    spoken = []
+
+    async def voices(key):
+        if key != "good":
+            raise S.SpeakError("Khoá ElevenLabs không đúng")
+        return [{"id": "v-mine", "name": "Giọng của tôi", "lang": "multi", "gender": "female", "category": "cloned"}]
+
+    async def eleven(text, voice, rate, key, model, vietnamese):
+        spoken.append((voice, key, S.eleven_model(model, vietnamese)))
+        if text.startswith("fail"):
+            raise S.SpeakError("quota")
+        return MP3
+
+    async def edge(text, voice, rate, timeout=25):
+        spoken.append((voice, "edge", ""))
+        return MP3
+
+    monkeypatch.setattr(S, "eleven_voices", voices)
+    monkeypatch.setattr(S, "eleven_speak", eleven)
+    monkeypatch.setattr(S, "edge_speak", edge)
+    assert client.put("/api/voice/elevenlabs", json={"api_key": "bad"}).status_code == 400
+    o = client.put("/api/voice/elevenlabs", json={"api_key": "good"}).json()
+    assert o["keys"]["elevenlabs"] and o["voices"]["elevenlabs"][0]["id"] == "v-mine" and "good" not in str(o)
+    client.put("/api/voice/settings", json={"values": {"tts": "elevenlabs", "voice": "auto"}})
+    assert client.post("/api/voice/tts", json={"text": "Xin chào bạn"}).status_code == 200
+    assert spoken[-1] == ("v-mine", "good", "eleven_flash_v2_5")
+    client.put("/api/voice/elevenlabs", json={"model": "eleven_multilingual_v2"})
+    client.post("/api/voice/tts", json={"text": "Chào buổi sáng"})
+    assert spoken[-1][2] == "eleven_flash_v2_5"  # that model has no Vietnamese
+    client.post("/api/voice/tts", json={"text": "fail now"})
+    assert spoken[-1][1] == "edge"  # quota used up: a free voice reads it
+    o = client.put("/api/voice/elevenlabs", json={"api_key": ""}).json()
+    assert not o["keys"]["elevenlabs"] and o["settings"]["tts"] == "edge"

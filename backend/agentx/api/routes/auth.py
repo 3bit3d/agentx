@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import time
 from typing import Any
 
@@ -19,6 +20,7 @@ class Credentials(BaseModel):
     username: str = Field(min_length=2, max_length=40)
     password: str = Field(min_length=8, max_length=200)
     display_name: str = ""
+    setup_token: str = ""   # first account on a server started with AGENTX_SETUP_TOKEN
 
 
 class PasswordChange(BaseModel):
@@ -85,7 +87,8 @@ def status(request: Request, c: Container = Depends(get_container)) -> dict[str,
     is_open = open_mode(request, c)
     user = token_user(request, c)
     user = c.users.get(user["id"]) if user else (GUEST if is_open else None)
-    return {"needs_setup": c.users.count() == 0, "open": is_open, "user": user,
+    needs = c.users.count() == 0
+    return {"needs_setup": needs, "setup_token": needs and bool(c.config.setup_token), "open": is_open, "user": user,
             "assistant_name": c.settings.get("assistant_name")}
 
 
@@ -93,6 +96,8 @@ def status(request: Request, c: Container = Depends(get_container)) -> dict[str,
 def setup(body: Credentials, request: Request, response: Response, c: Container = Depends(get_container)):
     if c.users.count() > 0:
         raise Forbidden("Tài khoản quản trị đã tồn tại")
+    if c.config.setup_token and not hmac.compare_digest(body.setup_token.strip(), c.config.setup_token):
+        raise Forbidden("Mã cài đặt không đúng. Mã nằm trong biến AGENTX_SETUP_TOKEN của máy chủ.")
     if c.users.find(body.username.strip()):
         raise AppError("Tên đăng nhập đã có")
     uid = c.users.create(body.username.strip(), body.password, body.display_name.strip())
@@ -231,3 +236,48 @@ def update_profile(body: Profile, user=Depends(current_user), c: Container = Dep
     _real(user)
     c.users.update_profile(user["id"], body.display_name)
     return {"user": c.users.get(user["id"])}
+
+
+# ---- other people on this AgentX ---------------------------------------------------------------
+# Everyone with an account shares the same brains, agents and channels. Only the owner (the first account) adds
+# or removes people. For a private workspace per person, run one AgentX per person (see docs/deploy.md).
+class NewUser(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    password: str = Field(min_length=8, max_length=200)
+    display_name: str = ""
+
+
+def _owner(user: dict[str, Any], c: Container) -> None:
+    _real(user)
+    owner = c.users.first()
+    if not owner or owner["id"] != user["id"]:
+        raise Forbidden("Chỉ chủ AgentX (tài khoản tạo đầu tiên) mới quản lý người dùng")
+
+
+@router.get("/users")
+def list_users(user=Depends(current_user), c: Container = Depends(get_container)):
+    owner = c.users.first()
+    return [{**u, "owner": bool(owner and u["id"] == owner["id"]), "me": u["id"] == user.get("id")}
+            for u in c.users.all()]
+
+
+@router.post("/users")
+def add_user(body: NewUser, user=Depends(current_user), c: Container = Depends(get_container)):
+    _owner(user, c)
+    if c.users.count() >= 20:
+        raise AppError("Tối đa 20 tài khoản")
+    if c.users.find(body.username.strip()):
+        raise AppError("Tên đăng nhập đã có")
+    uid = c.users.create(body.username.strip(), body.password, body.display_name.strip())
+    return c.users.get(uid)
+
+
+@router.delete("/users/{uid}")
+def delete_user(uid: int, user=Depends(current_user), c: Container = Depends(get_container)):
+    _owner(user, c)
+    if uid == user["id"]:
+        raise AppError("Không tự xoá tài khoản chủ ở đây. Dùng mục Xoá tài khoản.")
+    if not c.users.get(uid):
+        raise AppError("Không có tài khoản này")
+    c.users.delete(uid)
+    return {"ok": True}

@@ -5,9 +5,9 @@ import { XMark } from '../components/Logo'
 import { useAuth } from '../hooks/auth'
 import { t } from '../i18n'
 
-export default function Login({ needsSetup }: { needsSetup: boolean }) {
+export default function Login({ needsSetup, needsToken = false }: { needsSetup: boolean; needsToken?: boolean }) {
   const { refresh } = useAuth()
-  const [form, setForm] = useState({ username: '', password: '', display_name: '' })
+  const [form, setForm] = useState({ username: '', password: '', display_name: '', setup_token: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [ticket, setTicket] = useState('')
@@ -51,6 +51,10 @@ export default function Login({ needsSetup }: { needsSetup: boolean }) {
                 <TextField label={t('Mã xác thực')} autoComplete="one-time-code" required autoFocus value={code} onChange={(e) => setCode(e.target.value)} fullWidth
                   slotProps={{ htmlInput: { inputMode: 'text', maxLength: 12 } }} />
               </>}
+              {!ticket && needsSetup && needsToken && (
+                <TextField label={t('Mã cài đặt')} required value={form.setup_token} onChange={(e) => setForm({ ...form, setup_token: e.target.value })} fullWidth
+                  helperText={t('Giá trị AGENTX_SETUP_TOKEN bạn đặt khi chạy AgentX trên máy chủ')} />
+              )}
               {!ticket && needsSetup && (
                 <TextField label={t('Tên hiển thị')} value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} fullWidth />
               )}

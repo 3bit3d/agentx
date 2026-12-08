@@ -171,7 +171,10 @@ class AgentService:
         if run:
             self.c.agent_runs.judge(run["id"], score, verdict["notes"])
         if verdict["lesson"] and score < LESSON_SCORE:
-            LessonStore(self.c.brains.get(task["brain"]), agent["slug"]).add(verdict["lesson"], "judge")
+            lessons = LessonStore(self.c.brains.get(task["brain"]), agent["slug"])
+            with self.c.learn_rounds.round(task["brain"], "lesson", f"{agent['name']}: {verdict['lesson']}", lessons.rel,
+                                           agent["slug"]):
+                lessons.add(verdict["lesson"], "judge")
         return verdict
 
     # ---- lessons from the owner's reactions --------------------------------------------------
@@ -188,7 +191,9 @@ class AgentService:
         lesson = str((data or {}).get("lesson") or "").strip()
         if not lesson:
             return None
-        item = LessonStore(self.c.brains.get(brain), slug).add(lesson, "feedback")
+        lessons = LessonStore(self.c.brains.get(brain), slug)
+        with self.c.learn_rounds.round(brain, "lesson", f"{agent['name']}: {lesson}", lessons.rel, slug):
+            item = lessons.add(lesson, "feedback")
         if item:
             self.c.notify("learn", f"{agent['name']} rút ra bài học mới", lesson, f"/agents?agent={slug}&tab=lessons")
             self.changed(slug)

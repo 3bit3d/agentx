@@ -6,8 +6,10 @@ until it answers, then opens AgentX in its own app window (Chrome, no tabs or ad
     pythonw tools/agentx_launcher.py            start if needed, open the window
     pythonw tools/agentx_launcher.py --no-open  start if needed only (for starting with Windows)
     pythonw tools/agentx_launcher.py --stop     stop the background server
+    pythonw tools/agentx_launcher.py --tray     only the icon in the system tray
 
 The server keeps running after the window is closed, so schedules, reminders and page watches go on working.
+An AgentX icon in the system tray (next to the clock) shows that it runs, and opens, restarts or stops it.
 Its output goes to data/logs/server.log.
 """
 from __future__ import annotations
@@ -117,12 +119,130 @@ def open_window() -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# ---- system tray ------------------------------------------------------------------------------------
+TRAY_MUTEX = r"Local\AgentXTray"
+
+
+def tray_running() -> bool:
+    """One icon only: a named mutex held by the tray process for as long as it lives."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenMutexW(0x00100000, False, TRAY_MUTEX)  # SYNCHRONIZE
+    if handle:
+        k32.CloseHandle(handle)
+        return True
+    return False
+
+
+def start_tray() -> None:
+    """Start the tray icon in its own window-less process, unless it is already there."""
+    if sys.platform != "win32" or tray_running():
+        return
+    try:
+        import pystray  # noqa: F401  (installed with backend/requirements.txt on Windows)
+    except ImportError:
+        return
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(python_exe()), str(Path(__file__).resolve()), "--tray"], cwd=ROOT, creationflags=flags,
+                     close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_tray() -> None:
+    import ctypes
+    import threading
+
+    import pystray
+    from PIL import Image, ImageOps
+
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, True, TRAY_MUTEX)
+    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS: another icon is up
+        return
+    base = Image.open(ROOT / "assets" / "agentx.ico").convert("RGBA")
+    base.load()
+    grey = ImageOps.grayscale(base).convert("RGBA")
+    grey.putalpha(base.getchannel("A"))
+    state = {"up": None, "busy": False}
+
+    def refresh(icon: pystray.Icon) -> None:
+        up = running()
+        if up != state["up"]:
+            state["up"] = up
+            icon.icon = base if up else grey
+            icon.title = "AgentX đang chạy" if up else "AgentX đã dừng"
+            icon.update_menu()
+
+    def in_background(job):
+        def go(icon, _item=None):
+            if state["busy"]:
+                return
+            state["busy"] = True
+
+            def work():
+                try:
+                    job(icon)
+                finally:
+                    state["busy"] = False
+                    refresh(icon)
+            threading.Thread(target=work, daemon=True).start()
+        return go
+
+    def open_app(icon):
+        if not running():
+            start_server()
+        open_window()
+
+    def restart(icon):
+        icon.title = "AgentX đang khởi động lại…"
+        stop_server()
+        time.sleep(1.5)
+        start_server()
+
+    def start(icon):
+        icon.title = "AgentX đang khởi động…"
+        start_server()
+
+    def quit_all(icon, _item=None):
+        stop_server()
+        icon.stop()
+
+    def show_logs(icon, _item=None):
+        os.startfile(LOG_FILE.parent)  # type: ignore[attr-defined]  (Windows only)
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Mở AgentX", in_background(open_app), default=True, enabled=lambda _i: not state["busy"]),
+        pystray.MenuItem(lambda _i: "Đang chạy" if state["up"] else "Đã dừng", None, enabled=False),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Bật máy chủ", in_background(start), visible=lambda _i: not state["up"]),
+        pystray.MenuItem("Khởi động lại", in_background(restart), visible=lambda _i: bool(state["up"]),
+                         enabled=lambda _i: not state["busy"]),
+        pystray.MenuItem("Mở thư mục nhật ký", show_logs),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Tắt AgentX", quit_all),
+    )
+    icon = pystray.Icon("AgentX", base, "AgentX", menu)
+
+    def watch(icon: pystray.Icon) -> None:
+        icon.visible = True
+        while icon.visible:
+            refresh(icon)
+            time.sleep(5)
+
+    icon.run(setup=watch)
+    ctypes.windll.kernel32.CloseHandle(mutex)
+
+
 def main(argv: list[str]) -> None:
     if "--stop" in argv:
         stop_server()
         return
+    if "--tray" in argv:
+        run_tray()
+        return
     if not running():
         start_server()
+    start_tray()
     if "--no-open" not in argv:
         open_window()
 

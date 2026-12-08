@@ -6,22 +6,32 @@ export interface VoiceDef { id: string; name: string; lang: 'vi' | 'en' | 'multi
 export interface VoiceSettings {
   ear: 'auto' | 'local' | 'groq' | 'openai' | 'gemini' | 'browser'
   lang: 'vi' | 'en' | 'auto'
-  tts: 'edge' | 'openai' | 'browser'
+  tts: 'edge' | 'openai' | 'elevenlabs' | 'browser'
   voice: string
   gender: 'female' | 'male'
   rate: number
   local_model: string
   auto_send: boolean
   telegram_reply: boolean
+  call_mode: 'turns' | 'realtime'
+  rt_provider: 'openai' | 'gemini'
+  rt_model_openai: string
+  rt_model_gemini: string
+  rt_voice_openai: string
+  rt_voice_gemini: string
 }
+export interface RealtimeDef { id: 'openai' | 'gemini'; name: string; models: string[]; voices: string[]; ready: boolean }
 export interface VoiceOptions {
   settings: VoiceSettings
   ears: { id: string; name: string }[]
   active_ear: string
-  keys: Record<'groq' | 'openai' | 'gemini', boolean>
+  keys: Record<'groq' | 'openai' | 'gemini' | 'elevenlabs', boolean>
   local: { installed: boolean; model: string; model_ready: boolean; state: string; error: string }
-  voices: { edge: VoiceDef[]; openai: VoiceDef[] }
+  voices: { edge: VoiceDef[]; openai: VoiceDef[]; elevenlabs: (VoiceDef & { category?: string })[] }
+  eleven_model: string
+  eleven_models: { id: string; vi: boolean }[]
   models: string[]
+  realtime: RealtimeDef[]
 }
 
 export const useVoiceOptions = () => useQuery({

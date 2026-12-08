@@ -35,6 +35,8 @@ Hỏi bằng tiếng Việt, trợ lý tự đọc bộ não, gọi công cụ v
 - Đổi model ngay trong từng lượt. Chọn mức suy nghĩ cho Claude và Codex.
 - Lượt chat chạy trên máy chủ, đóng tab không mất câu trả lời.
 - **Giọng nói**: nói thay vì gõ, nghe đọc to câu trả lời, gọi thoại với trợ lý và nói chen để ngắt lời.
+- **Gọi trực tiếp** bằng OpenAI Realtime hoặc Gemini Live: trả lời gần như tức thì, việc thật vẫn do AgentX làm trong cuộc trò chuyện. Khoá API nằm trên máy chủ, không gửi xuống trình duyệt.
+- **Tự chọn model theo câu hỏi**: câu ngắn dùng model nhanh, việc khó dùng model mạnh.
 - Đính kèm ảnh và tệp. Ghim, tìm toàn văn, chia sẻ cuộc trò chuyện bằng link chỉ xem.
 - Hội thoại dài tự được tóm tắt nên không vượt giới hạn của model.
 
@@ -126,6 +128,8 @@ Bot trả lời khách bằng chính tài liệu trong bộ não của bạn: gi
 - **Terminal thật** ngay trên trình duyệt, kể cả trên Windows.
 - **Git**: xem khác biệt, commit, nhánh, pull, push, mở pull request.
 - **Mốc khôi phục trước mỗi lượt AI**, với mọi model: hoàn tác rồi làm lại chỉ bằng một nút.
+- **Nhánh riêng**: AI làm một việc trên thư mục riêng ở nhánh git mới (git worktree), không đụng tệp bạn đang sửa. Xong thì gộp bằng một nút.
+- **Theo dõi CI của pull request**: báo khi CI đỏ hay xanh, tự sửa khi CI lỗi (tối đa 3 lần) và tự gộp khi CI xanh, nếu bạn bật.
 
 ---
 
@@ -165,13 +169,17 @@ Trợ lý muốn chạy lệnh trên máy? AgentX hỏi bạn trước.
 
 Cần **Python 3.11+** và **Node.js 20+**.
 
-Trên Windows, bấm đúp `start.bat`. Lần đầu chạy, nó cài mọi thứ và tạo biểu tượng **AgentX** trên màn hình nền. Từ đó chỉ cần bấm biểu tượng: AgentX mở trong cửa sổ riêng, máy chủ chạy nền để lịch và lời nhắc vẫn hoạt động khi bạn đóng cửa sổ.
+Trên Windows, bấm đúp `start.bat`. Lần đầu chạy, nó cài mọi thứ và tạo biểu tượng **AgentX** trên màn hình nền. Từ đó chỉ cần bấm biểu tượng: AgentX mở trong cửa sổ riêng, máy chủ chạy nền để lịch và lời nhắc vẫn hoạt động khi bạn đóng cửa sổ. Biểu tượng AgentX ở khay hệ thống (cạnh đồng hồ) cho biết AgentX đang chạy. Bấm vào để mở, bấm chuột phải để khởi động lại hoặc tắt hẳn.
 
 Sau đó vào **Mô hình AI** và chọn model:
 
 - **Claude Code**: cài `claude` rồi đăng nhập.
 - **ChatGPT (Codex)**: cài `codex` rồi chạy `codex login`.
 - Hoặc dán API key của nhà cung cấp bạn dùng, hay dùng Ollama trên máy.
+
+Muốn AgentX chạy cả ngày trên máy chủ, có HTTPS và nhiều người dùng: xem [Chạy trên máy chủ bằng Docker](docs/deploy.md).
+
+Từ dòng lệnh: `agentx ask "câu hỏi"`, `agentx task "việc cần làm"`, `agentx status` (chạy `agentx.cmd` trên Windows).
 
 <details>
 <summary>Chạy tay, phát triển và kiểm thử</summary>

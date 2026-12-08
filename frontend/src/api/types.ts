@@ -8,7 +8,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   created_at: number
-  meta: { tools?: ToolTrace[]; provider?: string; model?: string; error?: boolean; attachments?: string[]; voice?: boolean; code?: import('../code/api').CodeTurn; usage?: { input_tokens: number; output_tokens: number } }
+  meta: { agent?: string; agent_name?: string; tools?: ToolTrace[]; provider?: string; model?: string; routed?: string; error?: boolean; attachments?: string[]; voice?: boolean; code?: import('../code/api').CodeTurn; usage?: { input_tokens: number; output_tokens: number } }
   pinned?: boolean
   reaction?: Reaction | null
 }
@@ -31,6 +31,7 @@ export interface ChatSession {
   compact_count?: number
   message_count?: number
   running?: boolean
+  members?: string[]
 }
 
 export interface Agent {
@@ -38,6 +39,7 @@ export interface Agent {
   avatar: string
   budget: { daily_tokens: number; monthly_usd: number }
   judge: { enabled: boolean; min_score: number; retry: boolean; auto_approve: boolean }
+  auto?: { enabled: boolean; every_hours: number; focus: string }
   status?: AgentStatus
   stats?: { runs: number; failed?: number; avg_score?: number | null; scored?: number; last_at?: number | null }
   spend?: { tokens_today: number; tokens_month: number; cost_month: number }
@@ -171,7 +173,7 @@ export interface Conversation {
   mode: ConvMode; draft: string; unread: number; last_at: number; last_text: string; last_sender: string
   last_customer_at: number; human_until: number; note: string; meta: { merge_hint?: number; [k: string]: unknown }
   customer_name: string; customer_phone: string; channel: string; account_name: string; bot_id: number | null
-  bot_name: string | null; bot_enabled: boolean; typing?: boolean
+  bot_name: string | null; bot_enabled: boolean; typing?: boolean; is_owner?: boolean
 }
 export interface ConvMessage {
   id: number; sender: 'customer' | 'ai' | 'human' | 'system' | 'note' | 'draft'; text: string; status: string; error: string

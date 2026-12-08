@@ -11,7 +11,7 @@ from typing import Any
 
 from agentx.core.db import Database
 
-SOURCES = ("chat", "task", "schedule", "workflow", "webhook", "telegram", "team", "customer")
+SOURCES = ("chat", "task", "schedule", "workflow", "webhook", "telegram", "team", "customer", "auto")
 
 
 def _day_start() -> float:

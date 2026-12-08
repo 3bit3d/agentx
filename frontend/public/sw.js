@@ -26,3 +26,23 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetch(req).catch(() => caches.match(url.pathname)))
   }
 })
+
+// Notifications pushed by the AgentX server (turned on in Kênh > Thông báo đẩy). The server encrypts each one for
+// this browser; the browser decrypts it before this runs.
+self.addEventListener('push', (event) => {
+  let data = {}
+  try { data = event.data ? event.data.json() : {} } catch { data = { title: 'AgentX', body: event.data ? event.data.text() : '' } }
+  event.waitUntil(self.registration.showNotification(data.title || 'AgentX', {
+    body: data.body || '', icon: '/icon-192.png', badge: '/icon-192.png', data: { url: data.url || '/' },
+  }))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
+    const open = wins.find((w) => w.url.startsWith(self.location.origin))
+    if (open) return open.focus().then((w) => (w && w.url !== url && 'navigate' in w ? w.navigate(url) : w))
+    return self.clients.openWindow(url)
+  }))
+})

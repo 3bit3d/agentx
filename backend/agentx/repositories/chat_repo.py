@@ -15,6 +15,8 @@ def _row(r: dict[str, Any]) -> dict[str, Any]:
         r["meta"] = json.loads(r["meta"] or "{}")
     if "pinned" in r:
         r["pinned"] = bool(r["pinned"])
+    if "members" in r:
+        r["members"] = [m for m in (r["members"] or "").split(",") if m]
     if "reaction" in r:
         r["reaction"] = json.loads(r["reaction"]) if r["reaction"] else None
     return r
@@ -25,13 +27,13 @@ class ChatRepo:
         self.db = db
 
     def create_session(self, brain: str, title: str = "", agent: str | None = None, model: str | None = None,
-                       project_id: str | None = None) -> dict:
+                       project_id: str | None = None, members: list[str] | None = None) -> dict:
         sid = uuid.uuid4().hex[:12]
         now = time.time()
         self.db.execute(
-            "INSERT INTO chat_sessions(id, title, agent, model, brain, created_at, updated_at, project_id) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (sid, title or "", agent, model, brain, now, now, project_id),
+            "INSERT INTO chat_sessions(id, title, agent, model, brain, created_at, updated_at, project_id, members) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (sid, title or "", agent, model, brain, now, now, project_id, ",".join(members or [])),
         )
         return self.get_session(sid)
 
@@ -48,7 +50,10 @@ class ChatRepo:
         return [_row(r) for r in rows]
 
     def update_session(self, sid: str, **fields: Any) -> None:
-        allowed = {k: v for k, v in fields.items() if k in {"title", "agent", "model", "pinned", "project_id", "effort"}}
+        if isinstance(fields.get("members"), list):
+            fields["members"] = ",".join(fields["members"])
+        allowed = {k: v for k, v in fields.items()
+                   if k in {"title", "agent", "model", "pinned", "project_id", "effort", "members"}}
         if not allowed:
             return
         sets = ", ".join(f"{k}=?" for k in allowed)

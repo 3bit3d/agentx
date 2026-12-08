@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 
 from agentx.engines.anthropic_api import to_anthropic_messages
 from agentx.engines.base import Message
@@ -90,10 +91,78 @@ def test_images_reach_the_model(client, container):
     assert an[0]["type"] == "image" and an[0]["source"]["media_type"] == "image/png"
 
 
-def test_image_generate_needs_openai_key(container):
+def test_image_generate_needs_a_plan_or_key(container, monkeypatch):
+    from agentx.services import images
+    monkeypatch.setattr(images, "available", lambda: False)
     ctx = ToolContext(brain=container.settings.get("active_brain"), actor="test", mode="auto")
     ok, result = asyncio.run(container.tools.call(ctx, "image_generate", {"prompt": "a cat"}))
-    assert not ok and "OpenAI API key" in result
+    assert not ok and "OpenAI API" in result and "ChatGPT" in result
+
+
+class FakeCodex:
+    """Stands in for ``codex exec``: prints a thread id, and the 'drawing' is a file it leaves in generated_images."""
+
+    def __init__(self, home, thread, draw=True):
+        self.home, self.thread, self.draw, self.returncode = home, thread, draw, None
+        self.stdin = self
+        self.stderr = self
+
+    def write(self, data):
+        self.prompt = data.decode()
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        pass
+
+    async def read(self):
+        return b""
+
+    @property
+    def stdout(self):
+        async def lines():
+            yield (json.dumps({"type": "thread.started", "thread_id": self.thread}) + "\n").encode()
+            if self.draw:
+                d = self.home / "generated_images" / self.thread
+                d.mkdir(parents=True)
+                (d / "ig_1.png").write_bytes(b"\x89PNG drawn")
+            yield b'{"type": "turn.completed", "usage": {}}\n'
+        return lines()
+
+    async def wait(self):
+        self.returncode = 0
+
+    def kill(self):
+        pass
+
+
+def test_image_generate_with_the_chatgpt_plan(container, monkeypatch, tmp_path):
+    from agentx.engines import cli
+    from agentx.services import images
+    home = tmp_path / "codex"
+    (home / "generated_images" / "old").mkdir(parents=True)
+    (home / "generated_images" / "old" / "x.png").write_bytes(b"old")  # another run's picture is never taken
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(images, "available", lambda: True)
+    monkeypatch.setattr(cli, "command", lambda name: ["codex"])
+    runs = []
+
+    async def spawn(args, cwd, stdin=None, extra_env=None):
+        runs.append(args)
+        return FakeCodex(home, f"t{len(runs)}", draw=len(runs) == 1)
+
+    monkeypatch.setattr(cli, "_spawn", spawn)
+    ctx = ToolContext(brain=container.settings.get("active_brain"), actor="test", mode="auto")
+    ok, result = asyncio.run(container.tools.call(ctx, "image_generate", {"prompt": "a cat", "size": "1024x1536"}))
+    assert ok and "ChatGPT plan" in result, result
+    rel = result.split("Image saved to ")[1].split(" ")[0]
+    vault = container.brains.get(container.settings.get("active_brain"))
+    assert vault.resolve(rel).read_bytes() == b"\x89PNG drawn"
+    assert "--enable" in runs[0] and "image_generation" in runs[0] and "shell_tool" in runs[0]
+
+    ok, result = asyncio.run(container.tools.call(ctx, "image_generate", {"prompt": "a dog"}))
+    assert not ok and "không trả về ảnh" in result  # no picture and no API key to fall back on
 
 
 def test_cards_degrade_to_text():

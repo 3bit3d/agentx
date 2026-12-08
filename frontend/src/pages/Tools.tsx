@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../api/client'
 import type { Tool } from '../api/types'
+import { PluginsCard } from '../components/PluginsCard'
 import { LevelChip, MainCard, PageHeader, SoftChip, timeAgo } from '../components/ui'
 import { lang, t } from '../i18n'
 
@@ -65,8 +66,9 @@ export default function Tools() {
               ))}
             </Stack>
           </MainCard>
+          <PluginsCard />
           {groups.map((g) => (
-            <MainCard key={g} title={g.startsWith('mcp:') ? t('Kết nối: {name}', { name: g.slice(4) }) : GROUP_VI[g] ? t(GROUP_VI[g]) : g} content={false}>
+            <MainCard key={g} title={g.startsWith('mcp:') ? t('Kết nối: {name}', { name: g.slice(4) }) : g.startsWith('plugin:') ? t('Plugin: {name}', { name: g.slice(7) }) : GROUP_VI[g] ? t(GROUP_VI[g]) : g} content={false}>
               <Table>
                 <TableBody>
                   {(tools.data ?? []).filter((tool) => tool.group === g).map((tool) => (

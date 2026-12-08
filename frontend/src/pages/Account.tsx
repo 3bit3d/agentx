@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { api } from '../api/client'
 import { MainCard, PageHeader } from '../components/ui'
 import { TwoFactor } from '../components/TwoFactor'
+import { UsersCard } from '../components/UsersCard'
 import { useAuth } from '../hooks/auth'
 import { t } from '../i18n'
 
@@ -113,7 +114,7 @@ export default function Account() {
               <Stack spacing={1.5} sx={{ alignItems: 'center', py: 2 }}>
                 <Avatar sx={{ width: 72, height: 72, fontSize: 28, bgcolor: 'primary.main' }}>{(user?.display_name || user?.username || '?')[0].toUpperCase()}</Avatar>
                 <Typography variant="h4">{user?.display_name}</Typography>
-                <Typography color="text.secondary">@{user?.username} · {t('Chủ sở hữu')}</Typography>
+                <Typography color="text.secondary">@{user?.username}</Typography>
               </Stack>
               <Stack spacing={2} sx={{ mt: 2 }}>
                 <TextField label={t('Tên hiển thị')} value={name} onChange={(e) => setName(e.target.value)} />
@@ -137,6 +138,7 @@ export default function Account() {
         <Grid size={{ xs: 12, md: 7 }}>
           <Stack spacing={3}>
           {user && <TwoFactor user={user} />}
+          {user && <UsersCard />}
           <MainCard title={t('Đổi mật khẩu')}>
             <Stack spacing={2}>
               <TextField label={t('Mật khẩu hiện tại')} type="password" autoComplete="current-password" value={pw.old} onChange={(e) => setPw({ ...pw, old: e.target.value })} />

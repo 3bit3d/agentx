@@ -12,13 +12,26 @@ import { useSnackbar } from 'notistack'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api/client'
-import { EmptyState, MainCard, PageHeader, timeAgo, useConfirm } from '../components/ui'
+import { EmptyState, MainCard, PageHeader, SoftChip, timeAgo, useConfirm } from '../components/ui'
 import { CodeEditor } from '../code/Editor'
 import { FileTree, type TreeAction } from '../code/FileTree'
 import { CheckpointsPanel, GitPanel } from '../code/Panels'
 import { TerminalPanel } from '../code/TerminalPanel'
 import { P, type GitStatus, type OpenFile, type Project } from '../code/api'
 import { t } from '../i18n'
+
+/** Delete a separate branch folder. Uncommitted work there is lost only after a second, explicit yes. */
+export async function removeWorktree(p: Project, confirm: (title: string, text: string) => Promise<boolean>) {
+  if (!(await confirm(t('Xoá nhánh riêng?'), t('“{name}”: thư mục của nó bị xoá; nhánh git và các commit vẫn còn trong dự án gốc.', { name: p.name })))) return false
+  try {
+    await api.del(`/code/projects/${p.id}/worktree`)
+  } catch (e) {
+    if (!(e as Error).message.includes('chưa commit')) throw e
+    if (!(await confirm(t('Xoá cả thay đổi?'), t('{msg}. Xoá luôn thì các thay đổi đó mất hẳn, không hoàn tác được.', { msg: (e as Error).message })))) return false
+    await api.del(`/code/projects/${p.id}/worktree`, { force: true })
+  }
+  return true
+}
 
 export default function Code() {
   const { projectId } = useParams()
@@ -35,6 +48,12 @@ function Projects() {
   const [add, setAdd] = useState<'folder' | 'new' | 'clone' | null>(null)
 
   const forget = async (p: Project) => {
+    if (p.parent) {
+      try {
+        if (await removeWorktree(p, confirm)) { qc.invalidateQueries({ queryKey: ['code-projects'] }); enqueueSnackbar(t('Đã xoá nhánh riêng'), { variant: 'success' }) }
+      } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
+      return
+    }
     if (await confirm(t('Bỏ “{name}” khỏi danh sách? Thư mục và tệp trên máy vẫn giữ nguyên; chỉ các mốc khôi phục của AgentX bị xoá.', { name: p.name }), t('Bỏ khỏi danh sách'))) {
       await api.del(`/code/projects/${p.id}`)
       qc.invalidateQueries({ queryKey: ['code-projects'] })
@@ -67,7 +86,10 @@ function Projects() {
                     <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
                       <Avatar variant="rounded" sx={{ bgcolor: alpha('#4680FF', 0.12), color: '#4680FF' }}><DocumentCode size={22} color="currentColor" /></Avatar>
                       <Box sx={{ minWidth: 0, flex: 1 }}>
-                        <Typography variant="h6" noWrap>{p.name}</Typography>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                          <Typography variant="h6" noWrap>{p.name}</Typography>
+                          {p.parent && <SoftChip label={t('nhánh riêng')} color="#7265E6" />}
+                        </Stack>
                         <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', fontFamily: 'ui-monospace, Consolas, monospace' }}>{p.path}</Typography>
                         <Typography sx={{ fontSize: 12, color: p.exists ? 'text.secondary' : 'error.main', mt: 0.5 }}>
                           {p.exists ? t('Mở {ago}', { ago: timeAgo(p.opened_at) }) : t('Không tìm thấy thư mục')}
@@ -75,7 +97,7 @@ function Projects() {
                       </Box>
                     </Stack>
                   </CardActionArea>
-                  <Tooltip title={t('Bỏ khỏi danh sách')}><IconButton className="forget" size="small" aria-label={t('Bỏ khỏi danh sách')} onClick={() => forget(p)} sx={{ position: 'absolute', top: 8, right: 8, opacity: { xs: 1, md: 0 } }}><Trash size={15} color="currentColor" /></IconButton></Tooltip>
+                  <Tooltip title={p.parent ? t('Xoá nhánh riêng') : t('Bỏ khỏi danh sách')}><IconButton className="forget" size="small" aria-label={p.parent ? t('Xoá nhánh riêng') : t('Bỏ khỏi danh sách')} onClick={() => forget(p)} sx={{ position: 'absolute', top: 8, right: 8, opacity: { xs: 1, md: 0 } }}><Trash size={15} color="currentColor" /></IconButton></Tooltip>
                 </Card>
               </Grid>
             ))}
@@ -189,6 +211,8 @@ function Workspace({ pid }: { pid: string }) {
   const [ask, setAsk] = useState<{ action: TreeAction; value: string } | null>(null)
   const [jump, setJump] = useState<{ path: string; line: number; n: number } | null>(null)
   const [chatMenu, setChatMenu] = useState<HTMLElement | null>(null)
+  const [aiMenu, setAiMenu] = useState<HTMLElement | null>(null)
+  const [branchName, setBranchName] = useState({ open: false, name: '' })
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
@@ -303,9 +327,37 @@ function Workspace({ pid }: { pid: string }) {
     } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
   }
 
-  const askAI = async () => {
-    const s = await api.post<{ id: string }>('/chat/sessions', { project_id: pid })
+  const askAI = async (where?: string) => {
+    const s = await api.post<{ id: string }>('/chat/sessions', { project_id: where ?? pid })
     navigate(`/chat/${s.id}`)
+  }
+  /** A new branch in its own folder, and a chat working there: the main folder stays as it is. */
+  const askOnBranch = () => { setAiMenu(null); setBranchName({ open: true, name: '' }) }
+  const createBranch = async () => {
+    try {
+      const wt = await api.post<Project>(`${P(pid)}/worktrees`, { name: branchName.name })
+      setBranchName({ open: false, name: '' })
+      qc.invalidateQueries({ queryKey: ['code-projects'] })
+      enqueueSnackbar(t('Đã tạo nhánh riêng {name}', { name: wt.name }), { variant: 'success' })
+      await askAI(wt.id)
+    } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
+  }
+  const mergeBranch = async () => {
+    const p = project.data
+    if (!p?.parent) return
+    if (!(await confirm(t('Gộp vào dự án gốc?'), t('Gộp nhánh {branch} vào dự án gốc. Thay đổi chưa commit ở nhánh riêng được commit trước; dự án gốc được lưu mốc nên hoàn tác được.', { branch: git.data?.branch ?? '' })))) return
+    try {
+      const r = await api.post<{ branch: string; into: string }>(`${P(pid)}/worktree/merge`)
+      enqueueSnackbar(t('Đã gộp {branch} vào {into}', r), { variant: 'success' })
+      qc.invalidateQueries({ queryKey: ['code-git'] })
+    } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
+  }
+  const dropBranch = async () => {
+    const p = project.data
+    if (!p?.parent) return
+    try {
+      if (await removeWorktree(p, confirm)) { qc.invalidateQueries({ queryKey: ['code-projects'] }); navigate(`/code/${p.parent}`) }
+    } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
   }
 
   if (project.error) return <Alert severity="error" action={<Button onClick={() => navigate('/code')}>{t('Về danh sách')}</Button>}>{(project.error as Error).message}</Alert>
@@ -328,8 +380,27 @@ function Workspace({ pid }: { pid: string }) {
         <Menu anchorEl={chatMenu} open={!!chatMenu} onClose={() => setChatMenu(null)}>
           {(chats.data ?? []).map((c) => <MenuItem key={c.id} onClick={() => navigate(`/chat/${c.id}`)}><ListItemText primary={c.title || t('Cuộc trò chuyện mới')} secondary={timeAgo(c.updated_at)} /></MenuItem>)}
         </Menu>
-        <Button size="small" variant="contained" startIcon={<MessageText1 size={16} color="currentColor" />} onClick={askAI}>{t('Nhờ AI làm')}</Button>
+        {p?.parent && <>
+          <SoftChip label={t('nhánh riêng')} color="#7265E6" />
+          <Button size="small" variant="outlined" onClick={mergeBranch}>{t('Gộp vào dự án gốc')}</Button>
+          <Button size="small" color="error" onClick={dropBranch}>{t('Xoá nhánh riêng')}</Button>
+        </>}
+        <Button size="small" variant="contained" startIcon={<MessageText1 size={16} color="currentColor" />}
+          onClick={(e) => (p && !p.parent && git.data?.repo ? setAiMenu(e.currentTarget) : askAI())}>{t('Nhờ AI làm')}</Button>
+        <Menu anchorEl={aiMenu} open={!!aiMenu} onClose={() => setAiMenu(null)}>
+          <MenuItem onClick={() => { setAiMenu(null); askAI() }}><ListItemText primary={t('Ngay trong thư mục này')} secondary={t('AI sửa thẳng các tệp bạn đang mở')} /></MenuItem>
+          <MenuItem onClick={askOnBranch}><ListItemText primary={t('Trên nhánh riêng mới')} secondary={t('Một thư mục riêng trên nhánh git mới, gộp lại khi xong')} /></MenuItem>
+        </Menu>
       </Stack>
+      <Dialog open={branchName.open} onClose={() => setBranchName({ open: false, name: '' })} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('Nhánh riêng mới')}</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{t('AgentX tạo một thư mục mới trên nhánh git riêng, từ commit hiện tại. AI làm ở đó, không đụng tới tệp bạn đang sửa. Xong việc thì gộp vào dự án gốc.')}</Typography>
+          <TextField autoFocus fullWidth sx={{ mt: 2 }} label={t('Tên việc (không bắt buộc)')} placeholder={t('ví dụ: sửa trang đăng nhập')} value={branchName.name}
+            onChange={(e) => setBranchName({ open: true, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && createBranch()} />
+        </DialogContent>
+        <DialogActions><Button onClick={() => setBranchName({ open: false, name: '' })}>{t('Huỷ')}</Button><Button variant="contained" onClick={createBranch}>{t('Tạo và mở chat')}</Button></DialogActions>
+      </Dialog>
 
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <Box sx={{ width: 250, flexShrink: 0, borderRight: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}>

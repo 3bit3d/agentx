@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from agentx.api.deps import brain_name, current_user, get_container
 from agentx.api.sse import sse
+from agentx.brain import bundle
 from agentx.brain.knowledge import AgentStore, LessonStore, MemoryStore, SkillStore, WorkflowStore, build_graph
 from agentx.container import Container
 from agentx.core.errors import AppError
@@ -61,6 +62,7 @@ class AgentBody(BaseModel):
     avatar: str = Field("", max_length=300)
     budget: "BudgetBody" = Field(default_factory=lambda: BudgetBody())
     judge: "JudgeBody" = Field(default_factory=lambda: JudgeBody())
+    auto: "AutoBody" = Field(default_factory=lambda: AutoBody())
     prompt: str = ""
 
 
@@ -74,6 +76,12 @@ class JudgeBody(BaseModel):
     min_score: int = Field(6, ge=1, le=10)
     retry: bool = False
     auto_approve: bool = False
+
+
+class AutoBody(BaseModel):
+    enabled: bool = False
+    every_hours: int = Field(24, ge=1, le=168)
+    focus: str = Field("", max_length=500)
 
 
 AgentBody.model_rebuild()
@@ -239,6 +247,17 @@ def learn_auto(body: ToggleBody, c: Container = Depends(get_container)):
     return {"auto": body.enabled}
 
 
+@router.get("/learn/rounds")
+def learn_rounds(brain: str | None = None, c: Container = Depends(get_container)):
+    """Recent rounds of learning on its own, newest first, each one undoable."""
+    return c.learn_rounds.list(brain_name(c, brain))
+
+
+@router.post("/learn/rounds/{rid}/undo")
+def undo_learn_round(rid: int, force: bool = False, c: Container = Depends(get_container)):
+    return c.learn_rounds.undo(rid, force)
+
+
 # ---- skills ----------------------------------------------------------------------------------
 @router.get("/skills")
 def skills(brain: str | None = None, c: Container = Depends(get_container)):
@@ -295,6 +314,44 @@ def agents(brain: str | None = None, c: Container = Depends(get_container)):
 @router.get("/agents/status")
 def agents_status(brain: str | None = None, c: Container = Depends(get_container)):
     return c.agent_service.status(brain_name(c, brain))
+
+
+class ImportBody(BaseModel):
+    bundle: dict[str, Any]
+    replace: bool = False
+
+
+def _pick(text: str | None) -> list[str] | None:
+    return None if text is None else [x for x in text.split(",") if x.strip()]
+
+
+@router.get("/agents/export")
+def export_agents(agents: str | None = None, teams: str | None = None, brain: str | None = None,
+                  c: Container = Depends(get_container)):
+    """One JSON file with the chosen agents and teams (comma-separated slugs; left out = all, empty = none)."""
+    import json
+    import time as _time
+    data = bundle.export(c.brains.get(brain_name(c, brain)), _pick(agents), _pick(teams))
+    name = f"agentx-tro-ly-{_time.strftime('%Y%m%d')}.json"
+    return StreamingResponse(io.BytesIO(json.dumps(data, ensure_ascii=False, indent=1).encode()),
+                             media_type="application/json",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.post("/agents/import")
+def import_agents(body: ImportBody, brain: str | None = None, c: Container = Depends(get_container)):
+    return bundle.import_bundle(c.brains.get(brain_name(c, brain)), body.bundle, body.replace)
+
+
+@router.get("/agents/{slug}/auto")
+def agent_auto(slug: str, brain: str | None = None, c: Container = Depends(get_container)):
+    return c.autopilot.status(brain_name(c, brain), slug)
+
+
+@router.post("/agents/{slug}/auto/run")
+def agent_auto_run(slug: str, brain: str | None = None, c: Container = Depends(get_container)):
+    c.autopilot.start(brain_name(c, brain), slug)
+    return {"ok": True}
 
 
 @router.get("/agents/{slug}/runs")

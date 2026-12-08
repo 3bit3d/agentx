@@ -8,11 +8,15 @@ import { t } from '../i18n'
 
 interface LoginState { state: 'idle' | 'waiting' | 'ok' | 'error'; url?: string; error?: string; accepts_code?: boolean }
 
-export default function CliLogin({ provider, onClose, onDone }: { provider: Provider; onClose: () => void; onDone: () => void }) {
+export default function CliLogin({ provider, account, onClose, onDone }: {
+  provider: Provider; account?: { id: string; name: string }; onClose: () => void; onDone: () => void
+}) {
   const [s, setS] = useState<LoginState | null>(null)
   const [code, setCode] = useState('')
   const [sending, setSending] = useState(false)
-  const path = `/models/providers/${provider.id}/login`
+  const base = `/models/providers/${provider.id}/login`
+  const q = account && account.id !== 'main' ? `?account=${encodeURIComponent(account.id)}` : ''
+  const path = base + q
 
   const start = async () => {
     setS(null); setCode('')
@@ -34,7 +38,7 @@ export default function CliLogin({ provider, onClose, onDone }: { provider: Prov
 
   const send = async () => {
     setSending(true)
-    try { setS(await api.post<LoginState>(`${path}/code`, { code })) } finally { setSending(false) }
+    try { setS(await api.post<LoginState>(`${base}/code${q}`, { code })) } finally { setSending(false) }
   }
   const close = () => {
     if (s?.state === 'waiting') api.del(path)
@@ -44,7 +48,7 @@ export default function CliLogin({ provider, onClose, onDone }: { provider: Prov
 
   return (
     <Dialog open onClose={close} fullWidth maxWidth="sm">
-      <DialogTitle>{t('Đăng nhập {name}', { name: t(provider.name) })}</DialogTitle>
+      <DialogTitle>{t('Đăng nhập {name}', { name: t(provider.name) })}{account && account.id !== 'main' ? ` · ${account.name}` : ''}</DialogTitle>
       <DialogContent>
         {!s && <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', py: 2 }}><CircularProgress size={20} /><Typography>{t('Đang mở trang đăng nhập…')}</Typography></Stack>}
         {s?.state === 'waiting' && (

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Ra lệnh cho AgentX từ terminal: agentx ask "câu hỏi", agentx task "việc", agentx tasks, agentx status
+here="$(cd "$(dirname "$0")" && pwd)"
+PYTHONPATH="$here/backend" exec "$here/.venv/bin/python" -m agentx.cli "$@"

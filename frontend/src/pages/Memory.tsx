@@ -5,6 +5,7 @@ import { Add, Lamp, Magicpen, Trash } from 'iconsax-react'
 import { useState } from 'react'
 import { api } from '../api/client'
 import type { Memory } from '../api/types'
+import { LearnRounds } from '../components/LearnRounds'
 import { EmptyState, MainCard, PageHeader, SoftChip, timeAgo, useConfirm } from '../components/ui'
 import { t } from '../i18n'
 
@@ -20,7 +21,7 @@ export default function MemoryPage() {
   const status = useQuery({ queryKey: ['learn'], queryFn: () => api.get<{ auto: boolean; last_run: { at: number; saved: number } | null }>('/learn/status') })
   const learn = useMutation({
     mutationFn: () => api.post<{ saved: { title: string }[]; note: string }>('/learn/run', undefined, { hours: 24 }),
-    onSuccess: (r) => { enqueueSnackbar(r.note, { variant: r.saved.length ? 'success' : 'info' }); qc.invalidateQueries({ queryKey: ['memory'] }); qc.invalidateQueries({ queryKey: ['learn'] }) },
+    onSuccess: (r) => { enqueueSnackbar(r.note, { variant: r.saved.length ? 'success' : 'info' }); qc.invalidateQueries({ queryKey: ['memory'] }); qc.invalidateQueries({ queryKey: ['learn'] }); qc.invalidateQueries({ queryKey: ['learn-rounds'] }) },
     onError: (e) => enqueueSnackbar((e as Error).message, { variant: 'error' }),
   })
 
@@ -60,6 +61,7 @@ export default function MemoryPage() {
               {status.data?.last_run && <Alert severity="info" icon={<Lamp size={18} color="currentColor" />}>{t('Lần gần nhất {ago}: lưu {n} ký ức.', { ago: timeAgo(status.data.last_run.at), n: status.data.last_run.saved })}</Alert>}
             </Stack>
           </MainCard>
+          <Box sx={{ mt: 3 }}><LearnRounds /></Box>
         </Grid>
         <Grid size={{ xs: 12, md: 8 }}>
           <Grid container spacing={2}>

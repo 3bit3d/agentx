@@ -411,7 +411,7 @@ def test_listen_channel_parsers():
     ev = SlackChannel.parse({"type": "app_mention", "channel": "C1", "user": "U1", "text": "<@B> hello", "ts": "1.2"}, "B")
     assert (ev.chat_id, ev.text) == ("C1:1.2", "hello")
     assert SlackChannel.parse({"type": "message", "channel_type": "im", "channel": "D1", "user": "U1", "text": "x", "bot_id": "b"}, "B") is None
-    assert set(CHANNELS) == {"web", "zalo_personal", "zalo_bot", "zalo_oa", "messenger", "whatsapp", "telegram", "discord",
+    assert set(CHANNELS) == {"web", "zalo_personal", "zalo_bot", "zalo_oa", "messenger", "instagram", "whatsapp", "telegram", "discord",
                              "slack", "lark", "threads", "wechat", "api"}
 
 

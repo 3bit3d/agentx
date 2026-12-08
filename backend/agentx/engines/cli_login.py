@@ -22,24 +22,35 @@ URL = re.compile(r"https://\S+")
 CACHE_SECONDS = 60
 LOGIN_ARGS = {"claude": ["auth", "login", "--claudeai"], "codex": ["login"]}
 DONE = ("login successful", "successfully logged in")
+# where each CLI keeps its login; an extra plan account is the same CLI pointed at a folder of its own
+HOME_VAR = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 BAD = ("invalid code", "wasn't accepted", "login failed", "oauth error", "error:")
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _lock = threading.Lock()
 
 
-def _run(binary: list[str], args: list[str], timeout: float = 20) -> subprocess.CompletedProcess:
+def env_for(cli: str, home: str = "") -> dict[str, str]:
+    """The environment a CLI runs with: ``home`` is the login folder of an extra plan account ("" = the usual one)."""
+    env = child_env()
+    if home:
+        env[HOME_VAR[cli]] = home
+    return env
+
+
+def _run(binary: list[str], args: list[str], timeout: float = 20, home: str = "", cli: str = "") -> subprocess.CompletedProcess:
     return subprocess.run([*binary, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, env=child_env(), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                          timeout=timeout, env=env_for(cli, home) if cli else child_env(), stdin=subprocess.DEVNULL,
+                          creationflags=NO_WINDOW)
 
 
-def _check(cli: str) -> dict[str, Any]:
+def _check(cli: str, home: str = "") -> dict[str, Any]:
     binary = command(cli)
     if not binary:
         return {"installed": False, "logged_in": False}
     try:
         if cli == "claude":
-            r = _run(binary, ["auth", "status", "--json"])
+            r = _run(binary, ["auth", "status", "--json"], home=home, cli=cli)
             data = json.loads(r.stdout[r.stdout.find("{"):] or "{}")
             if "loggedIn" not in data:
                 raise ValueError(r.stdout or r.stderr)
@@ -47,7 +58,7 @@ def _check(cli: str) -> dict[str, Any]:
             method = str(data.get("authMethod") or "")
             return {"installed": True, "logged_in": bool(data["loggedIn"]),
                     "detail": plan if plan else ("" if method in ("", "none") else method)}
-        r = _run(binary, ["login", "status"])
+        r = _run(binary, ["login", "status"], home=home, cli=cli)
         text = (r.stdout + r.stderr).strip()
         ok = r.returncode == 0 and "not logged in" not in text.lower()
         return {"installed": True, "logged_in": ok, "detail": "ChatGPT" if ok and "chatgpt" in text.lower() else ""}
@@ -56,27 +67,29 @@ def _check(cli: str) -> dict[str, Any]:
         return {"installed": True, "logged_in": None}
 
 
-def status(cli: str, fresh: bool = False) -> dict[str, Any]:
+def status(cli: str, fresh: bool = False, home: str = "") -> dict[str, Any]:
+    key = f"{cli}|{home}"
     with _lock:
-        hit = _cache.get(cli)
+        hit = _cache.get(key)
     if hit and not fresh and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    result = _check(cli)
+    result = _check(cli, home) if home else _check(cli)
     with _lock:
-        _cache[cli] = (time.time(), result)
+        _cache[key] = (time.time(), result)
     return result
 
 
-def forget(cli: str) -> None:
+def forget(cli: str, home: str = "") -> None:
     with _lock:
-        _cache.pop(cli, None)
+        _cache.pop(f"{cli}|{home}", None)
 
 
 class Login:
     """One sign-in at a time per CLI: the process, the link it printed, and how it ended."""
 
-    def __init__(self, cli: str) -> None:
+    def __init__(self, cli: str, home: str = "") -> None:
         self.cli = cli
+        self.home = home
         self.proc: subprocess.Popen | None = None
         self.url = ""
         self.lines: list[str] = []
@@ -92,7 +105,7 @@ class Login:
         self.url, self.lines, self.done, self.error, self.started = "", [], False, "", time.time()
         self.proc = subprocess.Popen([*binary, *LOGIN_ARGS[self.cli]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                                     bufsize=1, env=child_env(), creationflags=NO_WINDOW)
+                                     bufsize=1, env=env_for(self.cli, self.home), creationflags=NO_WINDOW)
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
         for _ in range(75):  # up to 15 s for the link
             if self.url or self.done or self.error or self.proc.poll() is not None:
@@ -136,8 +149,8 @@ class Login:
         if ended and proc.returncode == 0:
             self.done = True
         if self.done:
-            forget(self.cli)
-            if status(self.cli, fresh=True).get("logged_in") is False:
+            forget(self.cli, self.home)
+            if status(self.cli, fresh=True, home=self.home).get("logged_in") is False:
                 return {"state": "error", "error": "CLI báo đăng nhập xong nhưng không lưu được phiên. Thử đăng nhập lại."}
             return {"state": "ok"}
         if self.error and ended:
@@ -161,3 +174,12 @@ class Login:
 
 
 LOGINS = {"claude": Login("claude"), "codex": Login("codex")}
+_EXTRA_LOGINS: dict[str, Login] = {}
+
+
+def login_for(cli: str, home: str = "") -> Login:
+    if not home:
+        return LOGINS[cli]
+    if home not in _EXTRA_LOGINS:
+        _EXTRA_LOGINS[home] = Login(cli, home)
+    return _EXTRA_LOGINS[home]

@@ -62,7 +62,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     for r in (auth.router, chat.router, brain.router, work.router, work.public, system.router, hub.router,
-              teams.router, inbox.router, inbox.public, voice.router, code.router, code.sockets, sharing.router, sharing.public, improve.router):
+              teams.router, inbox.router, inbox.public, voice.router, voice.sockets, code.router, code.sockets, sharing.router, sharing.public, improve.router):
         app.include_router(r)
 
     @app.get("/api/health")

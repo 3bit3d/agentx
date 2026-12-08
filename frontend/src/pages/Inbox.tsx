@@ -1,17 +1,18 @@
 // Customer inbox: conversations on the left, the thread in the middle, who the customer is on the right.
 import {
-  Alert, Badge, Box, Button, Card, Chip, CircularProgress, Drawer, IconButton, InputAdornment, Menu, MenuItem, Stack, Tab, Tabs,
+  Alert, Badge, Box, Button, Card, Chip, CircularProgress, Drawer, IconButton, InputAdornment, ListItemText, Menu, MenuItem, Stack, Tab, Tabs,
   TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery,
 } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSnackbar } from 'notistack'
-import { ArrowLeft, Edit2, InfoCircle, MagicStar, More, MessageQuestion, SearchNormal1, Send2, Setting2 } from 'iconsax-react'
+import { ArrowLeft, Chart1, Edit2, InfoCircle, MagicStar, More, MessageQuestion, SearchNormal1, Send2, Setting2 } from 'iconsax-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import type { ConvMessage, ConvMode, ConvStatus, Conversation, ConversationDetail } from '../api/types'
 import { CONV_MODE, CONV_STATUS, ChannelBadge, CustomerAvatar, CustomerPanel, useCatalog, type Catalog } from '../components/inbox/common'
+import { InboxStats } from '../components/inbox/InboxStats'
 import { EmptyState, PageHeader, SoftChip, timeAgo, useConfirm } from '../components/ui'
 import { locale, t } from '../i18n'
 
@@ -223,6 +224,13 @@ function Thread({ id, catalog, onBack, showInfo, setShowInfo }: {
             <MenuItem key={m} selected={conv.mode === m} sx={{ display: { sm: 'none' } }} onClick={() => { setMenu(null); act(() => api.post(`/inbox/conversations/${id}/mode`, { mode: m })) }}>{t(CONV_MODE[m][0])}</MenuItem>
           ))}
           {conv.status !== 'pending' && <MenuItem onClick={() => { setMenu(null); act(() => api.post(`/inbox/conversations/${id}/status`, { status: 'pending' })) }}>{t('Đánh dấu cần bạn')}</MenuItem>}
+          {conv.is_owner
+            ? <MenuItem onClick={() => { setMenu(null); act(() => api.del(`/owner/contacts/${encodeURIComponent(`${conv.account_id}:${conv.external_chat_id}`)}`)) }}>{t('Bỏ đánh dấu là tôi')}</MenuItem>
+            : !conv.external_chat_id.includes(':') && !conv.meta.group && (
+              <MenuItem onClick={() => { setMenu(null); act(() => api.post('/owner/contacts', { conversation_id: conv.id })) }}>
+                <ListItemText primary={t('Đây là tôi')} secondary={t('Nhắn từ chat này là ra lệnh cho AgentX')} />
+              </MenuItem>
+            )}
           <MenuItem sx={{ color: 'error.main' }} onClick={async () => {
             setMenu(null)
             if (await confirm(t('Xoá cuộc trò chuyện này?'), t('Tin nhắn chỉ bị xoá trong AgentX, khách vẫn còn bản của họ.'))) {
@@ -233,6 +241,11 @@ function Thread({ id, catalog, onBack, showInfo, setShowInfo }: {
           }}>{t('Xoá cuộc trò chuyện')}</MenuItem>
         </Menu>
       </Stack>
+      {conv.is_owner && (
+        <Alert severity="success" icon={false} sx={{ borderRadius: 0 }}>
+          {t('Đây là chat của bạn: tin nhắn ở đây đi thẳng tới AgentX như trợ lý riêng, chatbot không trả lời. Thông báo cũng gửi về đây.')}
+        </Alert>
+      )}
       {paused && (
         <Alert severity="info" sx={{ borderRadius: 0 }} action={<Button size="small" onClick={() => act(() => api.post(`/inbox/conversations/${id}/mode`, { mode: conv.mode }))}>{t('Cho bot trả lời lại')}</Button>}>
           {t('Bot nghỉ ở cuộc này đến {time} vì bạn vừa trả lời.', { time: until })}
@@ -278,6 +291,7 @@ export default function Inbox() {
   const [filter, setFilter] = useState<Filter>('all')
   const [q, setQ] = useState('')
   const [showInfo, setShowInfo] = useState(true)
+  const [stats, setStats] = useState(false)
   const [infoDrawer, setInfoDrawer] = useState(false)  // below lg the customer panel slides in instead of a third column
   const catalog = useCatalog()
   const list = useQuery({
@@ -305,7 +319,11 @@ export default function Inbox() {
     <>
       <PageHeader title={t('Hộp thư khách')} crumbs={[t('Khách hàng')]}
         subtitle={t('Tin nhắn của khách từ mọi kênh. Bot trả lời trước, việc cần bạn nằm ở mục "Cần bạn".')}
-        actions={<Button variant="outlined" component={RouterLink} to="/chatbots" startIcon={<Setting2 size={18} color="currentColor" />}>{t('Chatbot & Kênh')}</Button>} />
+        actions={<Stack direction="row" spacing={1}>
+          <Button variant="outlined" color="secondary" onClick={() => setStats(true)} startIcon={<Chart1 size={18} color="currentColor" />}>{t('Thống kê')}</Button>
+          <Button variant="outlined" component={RouterLink} to="/chatbots" startIcon={<Setting2 size={18} color="currentColor" />}>{t('Chatbot & Kênh')}</Button>
+        </Stack>} />
+      <InboxStats open={stats} onClose={() => setStats(false)} />
       <Card sx={{ display: 'flex', height: PANE_H, minHeight: 460, overflow: 'hidden' }}>
         <Stack sx={{ width: { xs: '100%', md: 340 }, flexShrink: 0, borderRight: { md: 1 }, borderColor: 'divider', display: { xs: selected ? 'none' : 'flex', md: 'flex' } }}>
           <Box sx={{ p: 1.5, pb: 0 }}>

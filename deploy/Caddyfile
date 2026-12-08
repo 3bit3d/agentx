@@ -1,0 +1,15 @@
+# HTTPS in front of AgentX. Caddy gets the certificate from Let's Encrypt by itself.
+{$AGENTX_DOMAIN} {
+	encode gzip
+	reverse_proxy agentx:8787 {
+		flush_interval -1
+	}
+}
+
+# The second AgentX from docker-compose.yml (remove the # on these lines too):
+# {$AGENTX_DOMAIN_LAN} {
+# 	encode gzip
+# 	reverse_proxy agentx-lan:8787 {
+# 		flush_interval -1
+# 	}
+# }

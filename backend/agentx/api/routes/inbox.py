@@ -292,6 +292,16 @@ def delete_account(aid: int, c: Container = Depends(get_container)):
     return {"ok": True}
 
 
+# ---- numbers -----------------------------------------------------------------------------------
+@router.get("/stats")
+def inbox_stats(days: int = 7, c: Container = Depends(get_container)):
+    """Messages per channel, how fast customers got an answer, how much the bot handled alone."""
+    from agentx.services import inbox_stats as stats
+    from agentx.services.owner import machine_offset_min
+    skip = {(int(ct["account_id"]), str(ct["chat_id"])) for ct in c.owner.contacts()}
+    return stats.compute(c.db, max(1, min(days, 90)), skip=skip, tz_offset_min=machine_offset_min())
+
+
 # ---- conversations -----------------------------------------------------------------------------
 @router.get("/conversations")
 def list_conversations(status: str = "", q: str = "", account: int | None = None, customer: int | None = None,
@@ -299,6 +309,7 @@ def list_conversations(status: str = "", q: str = "", account: int | None = None
     rows = c.customers.conversations(status, q.strip(), account, customer, unread)
     for r in rows:
         r["typing"] = r["id"] in c.customer_bots.typing
+        r["is_owner"] = c.owner.is_owner(r["account_id"], r["external_chat_id"])
     return {"items": rows, "counts": c.customers.counts()}
 
 
@@ -315,6 +326,7 @@ def get_conversation(vid: int, c: Container = Depends(get_container)):
     ch = CHANNELS.get(conv["channel"])
     window = ch.window_hours if ch else 0
     return {**conv, "typing": vid in c.customer_bots.typing, "messages": c.customers.messages(vid),
+            "is_owner": c.owner.is_owner(conv["account_id"], conv["external_chat_id"]),
             "customer": c.customers.customer(conv["customer_id"]),
             "window_closes_at": conv["last_customer_at"] + window * 3600 if window and conv["last_customer_at"] else None}
 

@@ -40,7 +40,7 @@ export function channelDef(catalog: Catalog | undefined, id: string): ChannelDef
 export function ChannelBadge({ channel, catalog, size = 22 }: { channel: string; catalog?: Catalog; size?: number }) {
   const def = channelDef(catalog, channel)
   const color = def?.color ?? '#5B6B79'
-  const label = ({ web: 'W', zalo_personal: 'Z', zalo_bot: 'ZB', zalo_oa: 'OA', messenger: 'M', whatsapp: 'WA', telegram: 'T', discord: 'D', slack: 'S', lark: 'L', threads: '@', wechat: 'WC', api: '{}' } as Record<string, string>)[channel] ?? '?'
+  const label = ({ web: 'W', zalo_personal: 'Z', zalo_bot: 'ZB', zalo_oa: 'OA', messenger: 'M', instagram: 'IG', whatsapp: 'WA', telegram: 'T', discord: 'D', slack: 'S', lark: 'L', threads: '@', wechat: 'WC', api: '{}' } as Record<string, string>)[channel] ?? '?'
   return (
     <Tooltip title={def ? t(def.name) : channel}>
       <Avatar variant="rounded" sx={{ width: size, height: size, fontSize: size * (label.length > 1 ? 0.36 : 0.5), fontWeight: 700, borderRadius: 1, bgcolor: alpha(color, 0.14), color }}>

@@ -102,6 +102,7 @@ class ClaudeCodeEngine:
         self.model = model
         self.permission_mode = permission_mode
         self.effort = effort
+        self.env: dict[str, str] = {}  # CLAUDE_CONFIG_DIR of an extra plan account
 
     async def run(self, req: AgenticRequest) -> AsyncIterator[Event]:
         binary = command("claude")
@@ -134,7 +135,7 @@ class ClaudeCodeEngine:
         if req.images:
             prompt += "\n\nẢnh đính kèm (mở bằng công cụ Read để xem): " + ", ".join(req.images)
         # an approval can wait minutes for the owner; keep the MCP call open that long
-        proc = await _spawn(args, req.cwd, stdin=prompt, extra_env={"MCP_TOOL_TIMEOUT": "900000"})
+        proc = await _spawn(args, req.cwd, stdin=prompt, extra_env={"MCP_TOOL_TIMEOUT": "900000", **self.env})
         assert proc.stdin and proc.stdout and proc.stderr
         proc.stdin.write(prompt.encode("utf-8"))
         await proc.stdin.drain()
@@ -216,6 +217,7 @@ class CodexEngine:
     def __init__(self, model: str, effort: str = "") -> None:
         self.model = model
         self.effort = effort
+        self.env: dict[str, str] = {}  # CODEX_HOME of an extra plan account
 
     async def run(self, req: AgenticRequest) -> AsyncIterator[Event]:
         binary = command("codex")
@@ -231,7 +233,7 @@ class CodexEngine:
             args += ["-c", f'model_reasoning_effort="{self.effort}"']
         for path in req.images:
             args += ["--image", path]
-        extra_env: dict[str, str] = {}
+        extra_env: dict[str, str] = dict(self.env)
         if req.mcp_url:
             # AgentX tools reach Codex through the hub; the token travels in an env var, not on the command line.
             args += ["-c", f'mcp_servers.agentx.url="{req.mcp_url}"',

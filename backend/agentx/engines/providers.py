@@ -57,11 +57,20 @@ PROVIDERS: list[ProviderDef] = [
     ProviderDef("deepseek", "DeepSeek", "api", ["deepseek-chat", "deepseek-reasoner"],
                 base_url="https://api.deepseek.com/v1", key_url="https://platform.deepseek.com/api_keys",
                 description="Model giá rẻ, mạnh về lập trình và suy luận."),
+    ProviderDef("xai", "xAI Grok", "api", ["grok-4", "grok-4-fast", "grok-code-fast-1"],
+                base_url="https://api.x.ai/v1", key_url="https://console.x.ai",
+                description="Model Grok của xAI, qua cổng tương thích OpenAI."),
+    ProviderDef("ollama-cloud", "Ollama Cloud", "api", ["gpt-oss:120b", "qwen3-coder:480b", "deepseek-v3.1:671b"],
+                base_url="https://ollama.com/v1", key_url="https://ollama.com/settings/keys",
+                description="Model mã nguồn mở rất lớn chạy trên máy chủ của Ollama, không cần máy mạnh."),
     ProviderDef("ollama-local", "Ollama (máy này)", "local", ["llama3.2", "qwen2.5"],
                 base_url="http://127.0.0.1:11434/v1", needs_key=False,
                 description="Chạy model ngay trên máy, không gửi dữ liệu ra ngoài."),
     ProviderDef("openai-compat", "Endpoint tương thích OpenAI", "api", [], base_url="",
                 description="Bất kỳ máy chủ nào hỗ trợ /chat/completions (LM Studio, vLLM, LiteLLM…)."),
+    ProviderDef("anthropic-compat", "Endpoint tương thích Anthropic", "api", [], base_url="",
+                description="Máy chủ nói chuẩn Messages của Anthropic (MiniMax, Kimi, GLM của Z.ai, proxy riêng…). "
+                            "Điền base URL (không kèm /v1/messages) và key."),
     ProviderDef("demo", "Demo (offline)", "local", ["demo"], needs_key=False,
                 description="Engine thử nghiệm có sẵn, dùng thử app khi chưa có model."),
 ]
@@ -132,11 +141,15 @@ def build_engine(provider: str, model: str, providers_conf: dict[str, dict[str, 
     if provider == "demo":
         return DemoEngine(model)
     key = conf.get("api_key", "")
-    if pdef.needs_key and not key and provider != "openai-compat":
+    if pdef.needs_key and not key and provider not in ("openai-compat", "anthropic-compat"):
         raise EngineError(f"{pdef.name}: chưa có API key. Thêm ở trang Mô hình AI.")
     base = conf.get("base_url") or pdef.base_url
     if not base:
         raise EngineError(f"{pdef.name}: thiếu base URL")
+    if not model:
+        raise EngineError(f"{pdef.name}: chưa có model. Thêm tên model ở trang Mô hình AI.")
     if provider == "anthropic-api":
         return AnthropicEngine(model, key, base, effort=effort)
+    if provider == "anthropic-compat":
+        return AnthropicEngine(model, key, base)
     return OpenAICompatEngine(provider, model, base, key, effort=effort)

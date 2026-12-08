@@ -44,6 +44,7 @@ export function VoiceSettings() {
   const q = useVoiceOptions()
   const [testing, setTesting] = useState<'' | 'speak' | 'mic' | 'mic-working'>('')
   const [heard, setHeard] = useState('')
+  const [elevenKey, setElevenKey] = useState('')
   const speaker = useRef(new Speaker())
   const o = q.data
   if (!o) return <MainCard title={t('Giọng nói')}><CircularProgress size={22} /></MainCard>
@@ -89,7 +90,15 @@ export function VoiceSettings() {
     } catch (e) { setHeard((e as Error).message) } finally { setTesting('') }
   }
 
-  const voices = s.tts === 'openai' ? o.voices.openai : o.voices.edge
+  const voices = s.tts === 'openai' ? o.voices.openai : s.tts === 'elevenlabs' ? o.voices.elevenlabs : o.voices.edge
+  const saveEleven = async (body: { api_key?: string; model?: string }) => {
+    try {
+      const r = await api.put<VoiceOptions>('/voice/elevenlabs', body)
+      qc.setQueryData(['voice-options'], r)
+      if (body.api_key !== undefined) setElevenKey('')
+      if (body.api_key) enqueueSnackbar(t('Đã lưu khoá ElevenLabs, tìm thấy {n} giọng', { n: r.voices.elevenlabs.length }), { variant: 'success' })
+    } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
+  }
   const [stateLabel, stateColor] = LOCAL_STATE[o.local.state] ?? LOCAL_STATE.missing
 
   return (
@@ -128,13 +137,35 @@ export function VoiceSettings() {
         </Stack>
       </Row>
       <Divider />
-      <Row title={t('Giọng đọc')} text={t('Edge miễn phí, có giọng Việt. OpenAI cần khoá API; lỗi thì tự chuyển sang Edge.')}>
+      <Row title={t('Giọng đọc')} text={t('Edge miễn phí, có giọng Việt. OpenAI và ElevenLabs cần khoá API; lỗi thì tự chuyển sang Edge.')}>
         <TextField select size="small" value={s.tts} onChange={(e) => save({ tts: e.target.value as VoiceSettings['tts'], voice: 'auto' })} sx={{ minWidth: 200 }}>
           <MenuItem value="edge">{t('Microsoft Edge (miễn phí)')}</MenuItem>
           <MenuItem value="openai" disabled={!o.keys.openai}>OpenAI{!o.keys.openai ? ` · ${t('chưa có khoá')}` : ''}</MenuItem>
+          <MenuItem value="elevenlabs" disabled={!o.keys.elevenlabs}>ElevenLabs{!o.keys.elevenlabs ? ` · ${t('chưa có khoá')}` : ''}</MenuItem>
           <MenuItem value="browser">{t('Giọng của trình duyệt')}</MenuItem>
         </TextField>
       </Row>
+      <Row title="ElevenLabs" text={o.keys.elevenlabs
+        ? t('Đã có khoá · {n} giọng, gồm cả giọng bạn tự tạo hay nhân bản trên ElevenLabs.', { n: o.voices.elevenlabs.length })
+        : t('Giọng rất tự nhiên, đọc được tiếng Việt. Tạo khoá API ở elevenlabs.io › Developers › API Keys, cho quyền Text to Speech và Voices (đọc).')}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          {o.keys.elevenlabs ? (
+            <>
+              <TextField select size="small" value={o.eleven_model} onChange={(e) => saveEleven({ model: e.target.value })} sx={{ minWidth: 200 }}>
+                {o.eleven_models.map((m) => <MenuItem key={m.id} value={m.id}>{m.id}{m.vi ? '' : ` · ${t('không có tiếng Việt')}`}</MenuItem>)}
+              </TextField>
+              <Button color="error" onClick={() => saveEleven({ api_key: '' })}>{t('Xoá khoá')}</Button>
+            </>
+          ) : (
+            <>
+              <TextField size="small" type="password" placeholder={t('Khoá API')} value={elevenKey} onChange={(e) => setElevenKey(e.target.value)}
+                autoComplete="off" sx={{ minWidth: 200 }} />
+              <Button variant="outlined" disabled={!elevenKey.trim()} onClick={() => saveEleven({ api_key: elevenKey })}>{t('Lưu')}</Button>
+            </>
+          )}
+        </Stack>
+      </Row>
+      <Divider />
       {s.tts !== 'browser' && (
         <Row title={t('Giọng')} text={s.voice === 'auto' ? t('Tự đổi giọng Việt hoặc Anh theo câu trả lời.') : undefined}>
           <Stack direction="row" spacing={1}>
@@ -172,6 +203,31 @@ export function VoiceSettings() {
       <Row title={t('Trả lời tin thoại Telegram bằng giọng nói')} text={t('Bạn gửi tin thoại cho bot Telegram thì nhận lại cả chữ lẫn tin thoại.')}>
         <Switch checked={s.telegram_reply} onChange={(e) => save({ telegram_reply: e.target.checked })} />
       </Row>
+      <Divider />
+      <Row title={t('Kiểu cuộc gọi thoại')} text={t('Gọi trực tiếp dùng model nói chuyện thời gian thực: trả lời gần như tức thì, ngắt lời tự nhiên, việc thật thì nhờ AgentX làm. Cần khoá API OpenAI hoặc Gemini, tính tiền theo phút nói.')}>
+        <TextField select size="small" value={s.call_mode} onChange={(e) => save({ call_mode: e.target.value as VoiceSettings['call_mode'] })} sx={{ minWidth: 200 }}>
+          <MenuItem value="turns">{t('Từng lượt (model chat)')}</MenuItem>
+          <MenuItem value="realtime" disabled={!o.realtime.some((r) => r.ready)}>{t('Gọi trực tiếp')}{!o.realtime.some((r) => r.ready) ? ` · ${t('chưa có khoá')}` : ''}</MenuItem>
+        </TextField>
+      </Row>
+      {s.call_mode === 'realtime' && (() => {
+        const rt = o.realtime.find((r) => r.id === s.rt_provider) ?? o.realtime[0]
+        const modelKey = `rt_model_${rt.id}` as const
+        const voiceKey = `rt_voice_${rt.id}` as const
+        return (
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ pb: 1.5 }}>
+            <TextField select size="small" label={t('Nhà cung cấp')} value={rt.id} onChange={(e) => save({ rt_provider: e.target.value as VoiceSettings['rt_provider'] })} sx={{ minWidth: 180 }}>
+              {o.realtime.map((r) => <MenuItem key={r.id} value={r.id} disabled={!r.ready}>{r.name}{!r.ready ? ` · ${t('chưa có khoá')}` : ''}</MenuItem>)}
+            </TextField>
+            <TextField select size="small" label="Model" value={s[modelKey] || rt.models[0]} onChange={(e) => save({ [modelKey]: e.target.value })} sx={{ minWidth: 240 }}>
+              {rt.models.map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
+            </TextField>
+            <TextField select size="small" label={t('Giọng')} value={s[voiceKey]} onChange={(e) => save({ [voiceKey]: e.target.value })} sx={{ minWidth: 140 }}>
+              {rt.voices.map((v) => <MenuItem key={v} value={v}>{v}</MenuItem>)}
+            </TextField>
+          </Stack>
+        )
+      })()}
     </MainCard>
   )
 }

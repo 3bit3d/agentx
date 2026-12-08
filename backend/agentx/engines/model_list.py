@@ -95,12 +95,12 @@ async def fetch(pdef: ProviderDef, conf: dict[str, Any]) -> list[str]:
         return list(pdef.models)
     key = str(conf.get("api_key") or "")
     base = str(conf.get("base_url") or pdef.base_url).rstrip("/")
-    if pdef.needs_key and not key and pdef.id not in ("openai-compat", "openrouter"):  # OpenRouter lists without a key
+    if pdef.needs_key and not key and pdef.id not in ("openai-compat", "anthropic-compat", "openrouter"):  # OpenRouter lists without a key
         raise ListError("Chưa có API key")
     if not base:
         raise ListError("Chưa có base URL")
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        if pdef.id == "anthropic-api":
+        if pdef.id in ("anthropic-api", "anthropic-compat"):
             data = await _get(client, pdef.name, f"{base}/v1/models?limit=100",
                               {"x-api-key": key, "anthropic-version": "2023-06-01"})
             return [m["id"] for m in data.get("data", []) if m.get("id")]  # newest first already

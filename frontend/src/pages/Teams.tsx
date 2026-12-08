@@ -11,6 +11,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import type { Agent, Team, TeamRun } from '../api/types'
 import { AgentAvatar } from '../components/agents/AgentAvatar'
+import { BundleButtons } from '../components/agents/BundleButtons'
 import { ACTIVE, RUN_STATUS, RunView, StatusPill } from '../components/teams/RunView'
 import { EMPTY_TEAM, MODES, TeamEditor } from '../components/teams/TeamEditor'
 import { EmptyState, MainCard, PageHeader, timeAgo, useConfirm } from '../components/ui'
@@ -135,7 +136,8 @@ export default function Teams() {
   const header = (
     <PageHeader title={t('Đội nhóm')} crumbs={[t('Năng lực')]}
       subtitle={t('Nhiều trợ lý cùng làm một việc: trưởng nhóm chia việc, thành viên làm song song, trưởng nhóm chấm và cho làm lại, rồi viết kết quả cuối.')}
-      actions={<Button variant="contained" startIcon={<Add size={18} color="currentColor" />} onClick={() => setEdit(EMPTY_TEAM)}>{t('Tạo đội')}</Button>} />
+      actions={<Stack direction="row" spacing={1}><BundleButtons scope="teams" />
+        <Button variant="contained" startIcon={<Add size={18} color="currentColor" />} onClick={() => setEdit(EMPTY_TEAM)}>{t('Tạo đội')}</Button></Stack>} />
   )
 
   if (teams.isLoading) return <>{header}<LinearProgress /></>

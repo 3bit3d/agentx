@@ -11,6 +11,7 @@ import { api } from '../api/client'
 import { timeAgo, useConfirm } from '../components/ui'
 import { t } from '../i18n'
 import { DiffView } from './Editor'
+import { PrWatches } from './PrWatches'
 import { KIND_COLOR, KIND_LABEL, KIND_LETTER, P, checkpointLabel, codeApi, type Checkpoint, type Diff, type FileChange, type GitStatus } from './api'
 
 export function DiffDialog({ title, load, onClose, actions }: { title: string; load: (() => Promise<Diff>) | null; onClose: () => void; actions?: React.ReactNode }) {
@@ -147,6 +148,7 @@ export function GitPanel({ pid, onChanged }: { pid: string; onChanged: () => voi
             const n = new Set(chosen); if (e.target.checked) n.add(f.path); else n.delete(f.path); setPicked(n)
           }} />} />
       ))}
+      {gh.data?.connected && s.remote?.includes('github.com') && <PrWatches pid={pid} />}
       <GitLog pid={pid} />
       <DiffDialog title={diff ?? ''} load={diff ? () => codeApi.gitDiff(pid, diff) : null} onClose={() => setDiff(null)}
         actions={diff && <Button color="error" onClick={() => { const d = diff; setDiff(null); discard([d]) }}>{t('Bỏ thay đổi tệp này')}</Button>} />

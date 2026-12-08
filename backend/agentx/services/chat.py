@@ -23,7 +23,9 @@ from agentx.core.errors import NotFound
 from agentx.engines.base import AgenticRequest, EngineError, Event, Message
 from agentx.engines.providers import BY_ID, build_engine
 from agentx.services.code import coding_prompt
+from agentx.services import limits, routing
 from agentx.services.plan import parse_claude
+from agentx.services.plan_accounts import MAIN, split_resume, tag_resume
 from agentx.services.prompt import build_system_prompt
 from agentx.services.vision import load_images
 from agentx.tools.registry import ToolContext
@@ -57,6 +59,43 @@ SUGGEST_PROMPT = """Guess the owner's NEXT message in this chat, written as the 
 (short, max 15 words, same language). If nothing natural comes next, answer exactly NONE.
 
 {log}"""
+
+
+GROUP_TURN = """# Group chat
+You are {name}, one of several AI assistants in a group chat with the owner. The other assistants here: {others}.
+Answer only as {name}, from your own role and skills, in the language of the chat. Keep it focused and add
+something new: do not repeat or summarise what another assistant already said. When you need another
+assistant to answer or check something, write @<their id> in your reply. If you have nothing useful to add,
+answer exactly [PASS].
+
+# Conversation so far
+{log}
+
+# Your turn ({name})"""
+GROUP_MAX_REPLIES = 6     # agent replies after one owner message
+GROUP_PASS = "[PASS]"
+
+
+def mentioned(text: str, agents: list[dict[str, Any]]) -> list[str]:
+    """Agents called by @id or @name, in the order they appear."""
+    low = text.lower()
+    found = []
+    for a in agents:
+        keys = {a["slug"].lower(), a["name"].lower(), a["name"].lower().replace(" ", "")}
+        pos = [low.find("@" + k) for k in keys if "@" + k in low]
+        if pos:
+            found.append((min(pos), a["slug"]))
+    return [slug for _, slug in sorted(found)]
+
+
+def group_log(messages: list[dict[str, Any]], names: dict[str, str], clip: int = CLIP) -> str:
+    lines = []
+    for m in messages:
+        if not m["content"] or m["role"] not in ("user", "assistant"):
+            continue
+        who = "OWNER" if m["role"] == "user" else names.get((m["meta"] or {}).get("agent") or "", "ASSISTANT")
+        lines.append(f"{who}: {m['content'][:clip]}")
+    return "\n\n".join(lines)
 
 
 def trim_history(messages: list[Message]) -> list[Message]:
@@ -158,32 +197,86 @@ class ChatService:
         try:
             engine = build_engine(provider, model, self.c.settings.get("providers") or {}, effort)
             if engine.agentic:
-                # A fresh CLI session (no resume) would not know the chat so far: hand it the visible history.
-                full = prompt if resume_id or not seed else f"# Conversation so far\n{seed}\n\n# New message\n{prompt}"
                 cwd = Path(project["path"]) if project else vault.root
                 if project:
                     system += coding_prompt(project, api_engine=False)
                 if isolated:
                     cwd = self.c.config.data_dir / "bot-sandbox"
                     cwd.mkdir(parents=True, exist_ok=True)
-                req = AgenticRequest(prompt=full, system=system, cwd=str(cwd), isolated=isolated,
-                                     mcp_url=self.c.hub_url if use_tools else "",
-                                     mcp_token=self.c.hub_token_for(brain, mode) if use_tools else "",
-                                     resume_id=resume_id, images=[i.abs_path for i in images],
-                                     read_only=bool(project) and mode == "suggest")
-                async for ev in engine.run(req):
-                    if ev["type"] == "plan_limits":
-                        self.c.plan.record(parse_claude(ev["event"]))
+                prefer, resume_sid = split_resume(resume_id)
+                accounts = self.c.plan_accounts.order(provider, prefer) or [{"id": MAIN, "name": ""}]
+                for n, acc in enumerate(accounts):
+                    more = n + 1 < len(accounts)
+                    if hasattr(engine, "env"):
+                        engine.env = self.c.plan_accounts.env(provider, acc["id"]) if acc["id"] != MAIN else {}
+                    rid = resume_sid if acc["id"] == prefer else ""  # a CLI session lives in its account's folder
+                    # A fresh CLI session (no resume) would not know the chat so far: hand it the visible history.
+                    full = prompt if rid or not seed else f"# Conversation so far\n{seed}\n\n# New message\n{prompt}"
+                    req = AgenticRequest(prompt=full, system=system, cwd=str(cwd), isolated=isolated,
+                                         mcp_url=self.c.hub_url if use_tools else "",
+                                         mcp_token=self.c.hub_token_for(brain, mode) if use_tools else "",
+                                         resume_id=rid, images=[i.abs_path for i in images],
+                                         read_only=bool(project) and mode == "suggest")
+                    # With another account to fall back on, the first words wait a moment: a plan that is used
+                    # up answers with a short limit message, which must not reach the owner as the answer.
+                    held: list[Event] = []
+                    released = not more
+                    limit_hit = ""
+                    try:
+                        async for ev in engine.run(req):
+                            if ev["type"] == "plan_limits":
+                                self.c.plan.record(parse_claude(ev["event"]))
+                                continue
+                            if ev["type"] == "usage":
+                                for k in usage:
+                                    usage[k] += ev.get(k, 0) or 0
+                                continue
+                            if ev["type"] == "session":
+                                ev = {**ev, "engine_session_id": tag_resume(acc["id"], ev.get("engine_session_id", ""))}
+                            if not released:
+                                if ev["type"] == "text":
+                                    held.append(ev)
+                                    if sum(len(h["text"]) for h in held) <= 400:
+                                        continue
+                                elif ev["type"] == "error" and limits.is_limit_error(ev.get("message", "")):
+                                    limit_hit = ev.get("message", "")
+                                    continue
+                                elif ev["type"] == "session":
+                                    yield ev
+                                    continue
+                                released = True
+                                for h in held:
+                                    text_parts.append(h["text"])
+                                    yield h
+                                if ev["type"] == "text":
+                                    continue  # it was the last one held
+                                held = []
+                            if ev["type"] == "error":
+                                errors.append(ev.get("message", ""))
+                            if ev["type"] == "text":
+                                text_parts.append(ev["text"])
+                            yield ev
+                    except EngineError as exc:
+                        if released or not more or not limits.is_limit_error(str(exc)):
+                            raise
+                        limit_hit = str(exc)
+                    said = "".join(h["text"] for h in held)
+                    if not released and more and (limit_hit or (said and limits.is_limit_error(said))):
+                        until = limits.resume_at(limit_hit or said, self.c.plan.current())
+                        self.c.plan_accounts.rest(provider, acc["id"], until)
+                        nxt = accounts[n + 1]
+                        log.info("plan account %s of %s hit its limit, trying %s", acc["id"], provider, nxt["id"])
+                        self.c.notify("plan", f"{acc['name'] or acc['id']} hết hạn mức, chuyển sang {nxt['name']}",
+                                      (limit_hit or said)[:300], "/models")
                         continue
-                    if ev["type"] == "error":
-                        errors.append(ev.get("message", ""))
-                    if ev["type"] == "usage":
-                        for k in usage:
-                            usage[k] += ev.get(k, 0) or 0
-                        continue
-                    if ev["type"] == "text":
-                        text_parts.append(ev["text"])
-                    yield ev
+                    if not released:
+                        for h in held:
+                            text_parts.append(h["text"])
+                            yield h
+                        if limit_hit:
+                            errors.append(limit_hit)
+                            yield {"type": "error", "message": limit_hit}
+                    break
                 self.c.plan.after_turn(provider)
             else:
                 ctx = ToolContext(brain=brain, actor=actor, mode=mode,
@@ -254,6 +347,10 @@ class ChatService:
         if not session:
             yield {"type": "error", "message": "Không tìm thấy cuộc trò chuyện"}
             return
+        if len(session.get("members") or []) >= 2:
+            async for ev in self.group_turn(session, text, mode, channel, attachments or []):
+                yield ev
+            return
         attachments = attachments or []
         vault = self.c.brains.get(session["brain"])
         images, skipped = load_images(vault, attachments)
@@ -261,7 +358,8 @@ class ChatService:
         past = self.c.chat.messages(session_id)
         prompt = text
         if others:
-            prompt += "\n\nAttached files in the brain (read them with brain_read): " + ", ".join(others)
+            prompt += ("\n\nAttached files in the brain (read them with the AgentX brain_read tool, which also "
+                       "returns the text of PDF, Word, Excel and PowerPoint files): " + ", ".join(others))
         if skipped:
             prompt += "\n\n(Some images were not attached: " + "; ".join(skipped) + ")"
         if voice:
@@ -271,15 +369,23 @@ class ChatService:
             self.c.chat.update_session(session_id, title=text.strip().splitlines()[0][:60] or "New chat")
         recent = past[session["compact_count"]:]
         history = [Message(m["role"], m["content"]) for m in recent if m["role"] in ("user", "assistant") and m["content"]]
+        model_override, routed = session["model"], ""
+        agent = self._agent(vault, session["agent"])
+        conf = routing.clean(self.c.settings.get("model.routing"))
+        if conf["enabled"] and not model_override and not (agent or {}).get("model"):
+            routed = routing.classify(text, len(images), len(others), bool(session.get("project_id")))
+            model_override = routing.pick(conf, routed) or None
+        provider = self.resolve_model(model_override, False, agent)[0]
         resume = ""
         for m in reversed(past):
-            if m["role"] == "assistant":
+            if m["role"] == "assistant" and not (m["meta"] or {}).get("realtime"):  # spoken on a live call
                 meta = m["meta"] or {}
-                # a CLI session belongs to the folder it ran in: after binding or unbinding a project, start fresh
-                if meta.get("project") == session.get("project_id"):
+                # a CLI session belongs to the folder it ran in: after binding or unbinding a project, start fresh.
+                # It also belongs to its provider: a message routed to another provider starts fresh too.
+                if meta.get("project") == session.get("project_id") and meta.get("provider", provider) == provider:
                     resume = meta.get("engine_session_id", "")
                 break
-        seed = transcript(recent[-SEED_MESSAGES:]) if not resume else ""
+        seed = transcript(recent[-SEED_MESSAGES:])  # used only when the CLI session cannot be resumed
         tools_used: list[dict[str, Any]] = []
         engine_session = ""
         final: Event = {}
@@ -287,7 +393,7 @@ class ChatService:
         project, before = await self._before_code_turn(session, text)
         async for ev in self._execute(brain=session["brain"], prompt=prompt, history=history,
                                       agent_slug=session["agent"], actor=f"chat:{session_id}", source="chat",
-                                      mode=mode, model_override=session["model"], channel=channel, resume_id=resume,
+                                      mode=mode, model_override=model_override, channel=channel, resume_id=resume,
                                       effort=session.get("effort") or "",
                                       summary=session["compact_summary"] if not resume else "", images=images,
                                       seed=seed, project=project):
@@ -304,6 +410,8 @@ class ChatService:
                 errors.append(ev["message"])
             elif ev["type"] == "final":
                 final = ev
+            elif ev["type"] == "start" and routed:
+                ev = {**ev, "routed": routed}
             yield ev
         content = final.get("text", "")
         if errors and not content:
@@ -315,10 +423,72 @@ class ChatService:
             "tools": tools_used, "provider": final.get("provider"), "model": final.get("model"),
             "usage": final.get("usage"), "engine_session_id": engine_session, "error": bool(errors),
             **({"code": code} if code else {}), **({"project": project["id"]} if project else {}),
+            **({"routed": routed} if routed else {}),
         })
         yield {"type": "saved", "message_id": msg_id}
         if not errors and not is_cli(final.get("provider") or ""):
             asyncio.get_running_loop().create_task(self.compact(session_id))
+
+    # ---- group chat ---------------------------------------------------------------------------
+    async def group_turn(self, session: dict[str, Any], text: str, mode: str, channel: str,
+                         attachments: list[str]) -> AsyncIterator[Event]:
+        """One owner message in a group chat: the called agents answer (all of them when nobody is called), each
+        seeing what the others said; an agent may call another with @id. Each answer is its own message."""
+        sid = session["id"]
+        vault = self.c.brains.get(session["brain"])
+        agents = [a for a in (self._agent(vault, s) for s in session["members"]) if a]
+        names = {a["slug"]: a["name"] for a in agents}
+        prompt_extra = ""
+        if attachments:
+            prompt_extra = "\n\n(Attached files in the brain, read them with brain_read: " + ", ".join(attachments) + ")"
+        self.c.chat.add_message(sid, "user", text, {"attachments": attachments})
+        if not session["title"]:
+            self.c.chat.update_session(sid, title=text.strip().splitlines()[0][:60] or "Nhóm chat")
+        queue = mentioned(text, agents) or [a["slug"] for a in agents]
+        spoke: dict[str, int] = {}
+        replies = 0
+        while queue and replies < GROUP_MAX_REPLIES:
+            slug = queue.pop(0)
+            if spoke.get(slug, 0) >= 2:
+                continue
+            spoke[slug] = spoke.get(slug, 0) + 1
+            others = "; ".join(f"{a['name']} (@{a['slug']}" + (f", {a['role']}" if a.get("role") else "") + ")"
+                               for a in agents if a["slug"] != slug)
+            log = group_log(self.c.chat.messages(sid)[-30:], names)
+            prompt = GROUP_TURN.format(name=names[slug], others=others, log=log) + prompt_extra
+            yield {"type": "agent_turn", "agent": slug, "name": names[slug]}
+            tools_used: list[dict[str, Any]] = []
+            final: Event = {}
+            errors: list[str] = []
+            async for ev in self._execute(brain=session["brain"], prompt=prompt, history=[], agent_slug=slug,
+                                          actor=f"chat:{sid}", source="chat", mode=mode, channel=channel,
+                                          effort=session.get("effort") or ""):
+                if ev["type"] == "tool_call":
+                    tools_used.append({"id": ev["id"], "name": ev["name"], "args": ev["args"]})
+                elif ev["type"] == "tool_result":
+                    for t in tools_used:
+                        if t["id"] == ev["id"]:
+                            t["ok"] = ev["ok"]
+                            t["result"] = ev["result"][:1500]
+                elif ev["type"] == "error":
+                    errors.append(ev["message"])
+                elif ev["type"] == "final":
+                    final = ev
+                yield ev
+            content = (final.get("text") or "").strip()
+            if errors and not content:
+                content = "⚠️ " + "\n".join(errors)
+            if not content or (GROUP_PASS in content and len(content) < 40):
+                yield {"type": "agent_pass", "agent": slug}
+                continue
+            replies += 1
+            msg_id = self.c.chat.add_message(sid, "assistant", content, {
+                "agent": slug, "agent_name": names[slug], "tools": tools_used, "provider": final.get("provider"),
+                "model": final.get("model"), "usage": final.get("usage"), "error": bool(errors)})
+            yield {"type": "saved", "message_id": msg_id, "agent": slug}
+            for other in mentioned(content, [a for a in agents if a["slug"] != slug]):
+                if other not in queue:
+                    queue.append(other)
 
     # ---- coding projects ---------------------------------------------------------------------
     async def _before_code_turn(self, session: dict[str, Any], text: str) -> tuple[dict | None, str]:

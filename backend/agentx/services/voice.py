@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import logging
 import sys
 import time
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from agentx.core.errors import AppError
 from agentx.voice import ears as E
+from agentx.voice import realtime as R
 from agentx.voice import speakers as S
 from agentx.voice.text import drop_phantoms, is_vietnamese, speakable
 
@@ -22,15 +24,24 @@ log = logging.getLogger("agentx.voice")
 DEFAULTS: dict[str, Any] = {
     "ear": "auto",          # auto | local | groq | openai | gemini | browser
     "lang": "vi",           # language you speak: vi | en | auto (Whisper guesses; unreliable on short clips)
-    "tts": "edge",          # edge | openai | browser
+    "tts": "edge",          # edge | openai | elevenlabs | browser
     "voice": "auto",        # auto (by the answer's language) or a voice id
     "gender": "female",     # used by "auto"
     "rate": 1.1,
     "local_model": "small",
     "auto_send": False,     # dictation: send as soon as the transcript is ready
     "telegram_reply": True,  # answer a Telegram voice message with a voice message too
+    # live calls with a speech-to-speech model (voice.realtime)
+    "call_mode": "turns",     # turns (hear, think with the chat model, speak) | realtime (a speech-to-speech model)
+    "rt_provider": "openai",  # openai | gemini
+    "rt_model_openai": "",    # "" = the first in the list
+    "rt_model_gemini": "",
+    "rt_voice_openai": "marin",
+    "rt_voice_gemini": "Kore",
 }
 EARS = ("auto", "local", "groq", "openai", "gemini", "browser")
+TTS = ("edge", "openai", "elevenlabs", "browser")
+ELEVEN = "voice.elevenlabs"  # {"api_key", "model", "voices": [...]}: kept apart so the key is encrypted and never sent back
 CACHE_FILES = 400
 
 
@@ -54,12 +65,22 @@ class VoiceService:
                 raise AppError("Bộ nhận giọng nói không hợp lệ")
             if k == "lang" and v not in ("vi", "en", "auto"):
                 raise AppError("Ngôn ngữ không hợp lệ")
-            if k == "tts" and v not in ("edge", "openai", "browser"):
+            if k == "tts" and v not in TTS:
                 raise AppError("Giọng đọc không hợp lệ")
             if k == "gender" and v not in ("female", "male"):
                 raise AppError("Giới tính giọng không hợp lệ")
             if k == "local_model" and v not in E.LOCAL_MODELS:
                 raise AppError("Model Whisper không hợp lệ")
+            if k == "call_mode" and v not in ("turns", "realtime"):
+                raise AppError("Kiểu cuộc gọi không hợp lệ")
+            if k == "rt_provider" and v not in R.REALTIME:
+                raise AppError("Nhà cung cấp gọi thoại không hợp lệ")
+            if k.startswith("rt_model_"):
+                v = str(v or "").strip()[:120]
+                if v and not re.fullmatch(r"[\w./:-]+", v):
+                    raise AppError("Tên model không hợp lệ")
+            if k.startswith("rt_voice_") and v not in R.REALTIME[k.removeprefix("rt_voice_")].voices:
+                raise AppError("Giọng không hợp lệ")
             if k == "rate":
                 v = max(0.7, min(float(v), 1.6))
             if k in ("auto_send", "telegram_reply"):
@@ -67,6 +88,32 @@ class VoiceService:
             conf[k] = v
         self.c.settings.set("voice", conf)
         return conf
+
+    # ---- ElevenLabs ----------------------------------------------------------------------------
+    def eleven(self) -> dict[str, Any]:
+        return {"api_key": "", "model": S.ELEVEN_DEFAULT_MODEL, "voices": [], **(self.c.settings.get(ELEVEN) or {})}
+
+    async def set_eleven(self, api_key: str | None, model: str | None) -> dict[str, Any]:
+        """Save the key after checking it (the voice list proves it works), or only change the model."""
+        conf = self.eleven()
+        if api_key is not None:
+            api_key = api_key.strip()
+            if api_key:
+                try:
+                    conf["voices"] = await S.eleven_voices(api_key)
+                except S.SpeakError as exc:
+                    raise AppError(str(exc), 400) from exc
+            else:
+                conf["voices"] = []
+                if self.conf()["tts"] == "elevenlabs":
+                    self.update({"tts": "edge", "voice": "auto"})
+            conf["api_key"] = api_key
+        if model is not None:
+            if model not in S.ELEVEN_MODELS:
+                raise AppError("Model ElevenLabs không hợp lệ")
+            conf["model"] = model
+        self.c.settings.set(ELEVEN, conf)
+        return self.options()
 
     def _key(self, provider: str) -> str:
         return ((self.c.settings.get("providers") or {}).get(provider) or {}).get("api_key", "")
@@ -135,9 +182,12 @@ class VoiceService:
         """(engine, voice id) for this text."""
         conf = self.conf()
         engine = conf["tts"]
-        if engine == "openai" and not self._key("openai"):
+        if (engine == "openai" and not self._key("openai")) or (engine == "elevenlabs" and not self.eleven()["api_key"]):
             engine = "edge"
         chosen = voice or conf["voice"]
+        if engine == "elevenlabs":
+            ids = [v["id"] for v in self.eleven()["voices"]]
+            return "elevenlabs", chosen if chosen in ids else (ids[0] if ids else S.ELEVEN_DEFAULT_VOICE)
         if engine == "openai":
             ids = {v.id for v in S.OPENAI_VOICES}
             return "openai", chosen if chosen in ids else "alloy"
@@ -159,11 +209,15 @@ class VoiceService:
             path.touch()
             return path.read_bytes(), vid
         try:
-            if engine == "openai":
+            if engine in ("openai", "elevenlabs"):
                 try:
-                    data = await S.openai_speak(said, vid, rate, self._key("openai"))
+                    if engine == "openai":
+                        data = await S.openai_speak(said, vid, rate, self._key("openai"))
+                    else:
+                        el = self.eleven()
+                        data = await S.eleven_speak(said, vid, rate, el["api_key"], el["model"], is_vietnamese(said))
                 except S.SpeakError as exc:  # a paid voice that fails falls back to a free one, same gender
-                    log.warning("openai tts failed, using edge: %s", exc)
+                    log.warning("%s tts failed, using edge: %s", engine, exc)
                     engine, vid = "edge", S.EDGE_AUTO[("vi" if is_vietnamese(said) else "en", self.conf()["gender"])]
                     data = await S.edge_speak(said, vid, rate)
             else:
@@ -223,8 +277,14 @@ class VoiceService:
             "settings": self.conf(),
             "ears": [{"id": k, "name": v.name} for k, v in ears.items()],
             "active_ear": order[0].id if order else "browser",
-            "keys": {p: bool(self._key(p)) for p in ("groq", "openai", "gemini")},
+            "keys": {**{p: bool(self._key(p)) for p in ("groq", "openai", "gemini")},
+                     "elevenlabs": bool(self.eleven()["api_key"])},
             "local": self.local_status(),
-            "voices": {"edge": [v.__dict__ for v in S.EDGE_VOICES], "openai": [v.__dict__ for v in S.OPENAI_VOICES]},
+            "voices": {"edge": [v.__dict__ for v in S.EDGE_VOICES], "openai": [v.__dict__ for v in S.OPENAI_VOICES],
+                       "elevenlabs": self.eleven()["voices"]},
+            "eleven_model": self.eleven()["model"],
+            "eleven_models": [{"id": k, "vi": v} for k, v in S.ELEVEN_MODELS.items()],
             "models": list(E.LOCAL_MODELS),
+            "realtime": [{"id": d.id, "name": d.name, "models": list(d.models), "voices": list(d.voices),
+                          "ready": bool(self._key(d.key_provider))} for d in R.REALTIME.values()],
         }

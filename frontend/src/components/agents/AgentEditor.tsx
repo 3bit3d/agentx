@@ -15,6 +15,7 @@ import { t } from '../../i18n'
 export const EMPTY_AGENT: Agent = {
   slug: '', name: '', role: '', model: '', color: '#4680FF', skills: [], prompt: '', avatar: '',
   budget: { daily_tokens: 0, monthly_usd: 0 }, judge: { enabled: true, min_score: 6, retry: false, auto_approve: false },
+  auto: { enabled: false, every_hours: 24, focus: '' },
 }
 const COLORS = ['#4680FF', '#2CA87F', '#E58A00', '#DC2626', '#B36AF7', '#3EC9D6', '#5B6B79']
 const EMOJIS = ['🤖', '🦊', '🦉', '🐙', '🧠', '📈', '🔎', '✍️', '💼', '🛠️', '🎨', '📚']
@@ -49,6 +50,7 @@ export function AgentEditor({ value, onClose, onSaved }: { value: Agent; onClose
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => api.get<Skill[]>('/skills') })
 
   const set = (patch: Partial<Agent>) => setEdit({ ...edit, ...patch })
+  const auto = edit.auto ?? { enabled: false, every_hours: 24, focus: '' }
   const upload = async (files: FileList | null) => {
     if (!files?.[0]) return
     const form = new FormData()
@@ -138,6 +140,24 @@ export function AgentEditor({ value, onClose, onSaved }: { value: Agent; onClose
                   <FormControlLabel control={<Switch checked={edit.judge.auto_approve} onChange={(e) => set({ judge: { ...edit.judge, auto_approve: e.target.checked } })} />}
                     label={<Box><Typography variant="body2">{t('Tự duyệt khi đạt điểm')}</Typography><Typography variant="caption">{t('Nhiệm vụ đạt chuyển thẳng sang Xong')}</Typography></Box>} />
                 </Stack>
+              </Grid>
+            </>
+          )}
+
+          <Section title={t('Chế độ tự làm việc')} text={t('Cứ vài giờ trợ lý tự xem bộ não và bảng việc, chọn một việc hữu ích trong vai trò của mình để làm hoặc đưa lên bảng việc, rồi báo vào hộp thông báo. Trợ lý không nhắn cho ai, không xoá, không tiêu tiền.')} />
+          <Grid size={{ xs: 12, sm: 5 }}>
+            <FormControlLabel control={<Switch checked={!!auto.enabled} onChange={(e) => set({ auto: { ...auto, enabled: e.target.checked } })} />} label={t('Bật tự làm việc')} />
+          </Grid>
+          {auto.enabled && (
+            <>
+              <Grid size={{ xs: 12, sm: 7 }}>
+                <TextField select fullWidth size="small" label={t('Bao lâu một lần')} value={auto.every_hours} onChange={(e) => set({ auto: { ...auto, every_hours: Number(e.target.value) } })}>
+                  {[2, 4, 6, 12, 24, 48, 168].map((h) => <MenuItem key={h} value={h}>{h === 168 ? t('Mỗi tuần') : h === 24 ? t('Mỗi ngày') : h === 48 ? t('Hai ngày một lần') : t('Mỗi {n} giờ', { n: h })}</MenuItem>)}
+                </TextField>
+              </Grid>
+              <Grid size={12}>
+                <TextField fullWidth multiline minRows={2} label={t('Tập trung vào (không bắt buộc)')} value={auto.focus} placeholder={t('Ví dụ: theo dõi giá đối thủ, cập nhật wiki sản phẩm')}
+                  onChange={(e) => set({ auto: { ...auto, focus: e.target.value } })} slotProps={{ htmlInput: { maxLength: 500 } }} />
               </Grid>
             </>
           )}

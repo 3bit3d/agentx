@@ -8,3 +8,5 @@ pyyaml>=6
 python-multipart>=0.0.18
 edge-tts>=7
 pywinpty>=2.0; sys_platform == "win32"
+pypdf>=5
+pystray>=0.19; sys_platform == "win32"  # the AgentX icon in the Windows system tray

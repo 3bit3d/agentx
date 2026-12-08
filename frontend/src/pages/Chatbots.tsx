@@ -193,7 +193,7 @@ export default function Chatbots() {
 
       <MainCard title={t('Địa chỉ công khai')} sx={{ mt: 3 }}>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          {t('Messenger, Threads, Lark và khung chat website cần gọi được vào AgentX từ Internet. Khi chạy ở nhà, mở một đường hầm (ví dụ: cloudflared tunnel --url http://localhost:8787) rồi dán địa chỉ HTTPS nó cấp vào đây. Telegram, Discord và Slack không cần.')}
+          {t('Messenger, Instagram, Threads, Lark và khung chat website cần gọi được vào AgentX từ Internet. Khi chạy ở nhà, mở một đường hầm (ví dụ: cloudflared tunnel --url http://localhost:8787) rồi dán địa chỉ HTTPS nó cấp vào đây. Telegram, Discord và Slack không cần.')}
         </Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
           <TextField size="small" fullWidth placeholder="https://ten-cua-ban.trycloudflare.com" value={publicUrl} onChange={(e) => setPublicUrl(e.target.value)} />

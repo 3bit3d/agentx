@@ -23,7 +23,7 @@ S = {"type": "string"}
 SUMMARY_VI = {
     "datetime_now": "Xem ngày giờ hiện tại trên máy.",
     "brain_search": "Tìm theo nội dung trong các ghi chú của bộ não đang dùng.",
-    "brain_read": "Đọc một file trong bộ não theo đường dẫn.",
+    "brain_read": "Đọc một file trong bộ não theo đường dẫn, kể cả PDF, Word, Excel và PowerPoint.",
     "brain_list": "Xem danh sách file trong một thư mục của bộ não.",
     "brain_write": "Tạo mới hoặc ghi đè một file markdown trong bộ não.",
     "memory_save": "Ghi nhớ lâu dài một điều về bạn hoặc công việc của bạn (mỗi lần một ý).",
@@ -37,11 +37,14 @@ SUMMARY_VI = {
     "watch_create": "Theo dõi một trang web: báo khi trang đổi, khi xuất hiện một cụm từ hoặc khi giá xuống dưới mức đặt.",
     "watch_list": "Xem các trang đang theo dõi và kết quả lần kiểm tra gần nhất.",
     "web_fetch": "Mở một trang web công khai và lấy nội dung chữ.",
+    "youtube_transcript": "Lấy phụ đề của một video YouTube để tóm tắt hoặc viết bài từ video.",
     "image_generate": "Tạo ảnh từ mô tả bằng chữ, lưu vào bộ não và hiện ngay trong câu trả lời.",
     "connections_status": "Xem tình trạng mọi kết nối: kênh khách (Zalo, Messenger, website…), ứng dụng nối qua MCP (Composio, GitHub, Notion…), Telegram của bạn và các mô hình AI.",
     "connection_check": "Kiểm tra lại ngay một kết nối (kênh khách hoặc ứng dụng MCP như Composio) và báo kết quả.",
     "customer_conversations": "Xem các cuộc trò chuyện gần đây với khách và vài tin nhắn mới nhất.",
     "customer_send": "Gửi tin nhắn cho khách trong một cuộc trò chuyện đã có (Zalo, Messenger, Telegram, website…).",
+    "zalo_find_phone": "Tìm tài khoản Zalo theo số điện thoại (qua Zalo cá nhân đang nối).",
+    "zalo_message_phone": "Nhắn Zalo cho một số điện thoại, kể cả người chưa từng nhắn (qua Zalo cá nhân đang nối).",
     "run_command": "Chạy lệnh shell trong thư mục bộ não (chỉ ở chế độ Toàn quyền).",
 }
 
@@ -59,6 +62,12 @@ def register_builtin(c: "Container") -> None:
         return vault(ctx).search(a["query"], limit=int(a.get("limit", 10)))
 
     async def brain_read(ctx, a):
+        from agentx.brain.documents import extract_text, is_document
+        if is_document(a["path"]):  # PDF, Word, Excel, PowerPoint: their text, not the raw bytes
+            p = vault(ctx).resolve(a["path"])
+            if not p.is_file():
+                raise ValueError(f"Không tìm thấy file: {a['path']}")
+            return await asyncio.to_thread(extract_text, p)
         return vault(ctx).read(a["path"])
 
     async def brain_list(ctx, a):
@@ -125,11 +134,21 @@ def register_builtin(c: "Container") -> None:
                 for w in c.watches.list()]
 
     async def image_generate(ctx, a):
-        """Draw an image with the OpenAI Images API (the key saved on the Models page) into attachments/."""
+        """Draw an image into attachments/: with the ChatGPT plan through Codex when it is installed (no API key
+        needed), else, or when the plan cannot, with the OpenAI Images API and the key saved on the Models page."""
+        from agentx.services import images
         key = ((c.settings.get("providers") or {}).get("openai") or {}).get("api_key")
-        if not key:
-            raise ValueError("Image generation needs an OpenAI API key (Models page → OpenAI API)")
         size = a.get("size") or "1024x1024"
+        alt = a["prompt"][:60].replace("]", " ")
+        plan_error = ""
+        if images.available():
+            try:
+                rel = await images.draw_with_plan(a["prompt"], size, vault(ctx))
+                return f"Image saved to {rel} (ChatGPT plan). Show it in the answer with ![{alt}]({rel})"
+            except images.ImageError as exc:
+                plan_error = str(exc)
+        if not key:
+            raise ValueError(plan_error or "Tạo ảnh cần đăng nhập ChatGPT (Codex) hoặc khoá OpenAI API ở trang Mô hình AI")
         async with httpx.AsyncClient(timeout=180) as client:
             r = await client.post("https://api.openai.com/v1/images/generations",
                                   headers={"Authorization": f"Bearer {key}"},
@@ -140,7 +159,7 @@ def register_builtin(c: "Container") -> None:
         rel = f"attachments/img-{datetime.now():%Y%m%d-%H%M%S}.png"
 
         vault(ctx).write_bytes(rel, base64.b64decode(b64))
-        return f"Image saved to {rel}. Show it in the answer with ![{a['prompt'][:60]}]({rel})"
+        return f"Image saved to {rel}. Show it in the answer with ![{alt}]({rel})"
 
     async def notify(ctx, a):
         c.notify("note", a["title"], a.get("body", ""))
@@ -155,6 +174,10 @@ def register_builtin(c: "Container") -> None:
             raise ValueError(str(exc)) from exc
         text = html_to_text(body) if "html" in ctype else body
         return f"HTTP {status} {url}\n\n{text[:15000]}"
+
+    async def youtube_transcript(ctx, a):
+        from agentx.services.youtube import transcript
+        return await transcript(a["url"], a.get("lang") or "")
 
     async def run_command(ctx, a):
         proc = await asyncio.create_subprocess_shell(
@@ -261,11 +284,44 @@ def register_builtin(c: "Container") -> None:
         failed = next((m for m in reversed(c.customers.messages(vid)) if m.get("status") == "failed"), None)
         raise ValueError(f"Không gửi được cho {who}: {(failed or {}).get('error') or 'lỗi kênh'}")
 
+    def _zalo_account(a: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        from agentx.channels import CHANNELS
+        accs = [x for x in c.customers.accounts(secrets=True) if x["channel"] == "zalo_personal" and x["enabled"]]
+        if a.get("account_id"):
+            accs = [x for x in accs if x["id"] == int(a["account_id"])]
+        if not accs:
+            raise ValueError("Chưa có tài khoản Zalo cá nhân nào đang bật (Chatbot & Kênh › Zalo cá nhân)")
+        return CHANNELS["zalo_personal"], accs[0]
+
+    async def zalo_find_phone(ctx, a):
+        zalo, acc = _zalo_account(a)
+        u = await zalo.find_user(acc, str(a["phone"]))
+        conv = c.customers.conversation_for(acc["id"], u["uid"])
+        known = f", đã có cuộc trò chuyện [{conv['id']}]" if conv else ", chưa từng nhắn"
+        return f"Số {u['phone']} là {u['name'] or '(không tên)'} trên Zalo (uid {u['uid']}){known}."
+
+    async def zalo_message_phone(ctx, a):
+        zalo, acc = _zalo_account(a)
+        u = await zalo.find_user(acc, str(a["phone"]))
+        conv = c.customers.conversation_for(acc["id"], u["uid"])
+        if not conv:
+            from agentx.services.customers import bot_config
+            bot = c.customers.bot(acc.get("bot_id"))
+            mode = bot_config(bot["config"] if bot else None)["mode"]
+            cid = c.customers.find_or_create_customer(acc["id"], u["uid"], u["name"])
+            conv = c.customers.open_conversation(acc["id"], u["uid"], cid, u["name"], mode)
+        res = await c.customer_bots.send(conv["id"], a["text"])
+        if not res["ok"]:
+            failed = next((m for m in reversed(c.customers.messages(conv["id"])) if m.get("status") == "failed"), None)
+            raise ValueError(f"Không gửi được cho {u['name'] or u['phone']}: {(failed or {}).get('error') or 'lỗi kênh'}")
+        return f"Đã nhắn Zalo cho {u['name'] or u['phone']} ({u['phone']}), cuộc trò chuyện [{conv['id']}]."
+
     defs: list[tuple[str, str, dict, str, Any, str]] = [
         ("datetime_now", "Current local date and time.", schema({}), "read", now, "core"),
         ("brain_search", "Full-text search over the notes of the current brain.",
          schema({"query": S, "limit": {"type": "integer"}}, ["query"]), "read", brain_search, "brain"),
-        ("brain_read", "Read a file of the brain by relative path.", schema({"path": S}), "read", brain_read, "brain"),
+        ("brain_read", "Read a file of the brain by relative path. PDF, Word (.docx), Excel (.xlsx) and "
+                       "PowerPoint (.pptx) files come back as their text.", schema({"path": S}), "read", brain_read, "brain"),
         ("brain_list", "List a folder of the brain.", schema({"path": S}, []), "read", brain_list, "brain"),
         ("brain_write", "Create or overwrite a markdown file in the brain (relative path).",
          schema({"path": S, "content": S}), "write", brain_write, "brain"),
@@ -295,6 +351,10 @@ def register_builtin(c: "Container") -> None:
                  "target": S, "interval_min": {"type": "number"}}, ["url"]), "write", watch_create, "work"),
         ("watch_list", "List watched web pages and their latest status.", schema({}), "read", watch_list, "work"),
         ("web_fetch", "Fetch a public web page and return its text.", schema({"url": S}), "read", web_fetch, "web"),
+        ("youtube_transcript", "Get the captions (transcript) of a YouTube video with its title and channel, to "
+                               "summarise it or write from it. url = any YouTube link; lang = preferred caption "
+                               "language code (default Vietnamese, then English).",
+         schema({"url": S, "lang": S}, ["url"]), "read", youtube_transcript, "web"),
         ("image_generate", "Create an image from a text description; it is saved in the brain and can be shown "
                            "in the answer with markdown.",
          schema({"prompt": S, "size": {"type": "string", "enum": ["1024x1024", "1536x1024", "1024x1536"]}},
@@ -317,6 +377,15 @@ def register_builtin(c: "Container") -> None:
                           "check there whether it is a private chat or a group before sending. "
                           "Only when the owner asked for it.",
          schema({"conversation_id": {"type": "integer"}, "text": S}), "write", customer_send, "connections"),
+        ("zalo_find_phone", "Find the Zalo account behind a Vietnamese phone number through the connected personal "
+                            "Zalo (name, uid, whether there is already a conversation). Works only when that person "
+                            "allows being found by phone.",
+         schema({"phone": S, "account_id": {"type": "integer"}}, ["phone"]), "read", zalo_find_phone, "connections"),
+        ("zalo_message_phone", "Send a Zalo message to a phone number through the connected personal Zalo, even "
+                               "someone who never wrote before; the chat then shows in the customer inbox. Zalo "
+                               "limits messages to strangers, so use it sparingly and only when the owner asked.",
+         schema({"phone": S, "text": S, "account_id": {"type": "integer"}}, ["phone", "text"]), "write",
+         zalo_message_phone, "connections"),
         ("run_command", "Run a shell command inside the brain folder (Full access mode only).",
          schema({"command": S, "timeout": {"type": "number"}}, ["command"]), "danger", run_command, "system"),
     ]

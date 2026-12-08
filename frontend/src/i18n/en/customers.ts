@@ -120,8 +120,8 @@ const en: Record<string, string> = {
   'Bắt đầu với khung chat website: không cần tài khoản nền tảng nào, thử được ngay.':
     'Start with the website chat: it needs no platform account and works right away.',
   'Địa chỉ công khai': 'Public address',
-  'Messenger, Threads, Lark và khung chat website cần gọi được vào AgentX từ Internet. Khi chạy ở nhà, mở một đường hầm (ví dụ: cloudflared tunnel --url http://localhost:8787) rồi dán địa chỉ HTTPS nó cấp vào đây. Telegram, Discord và Slack không cần.':
-    'Messenger, Threads, Lark and the website chat must reach AgentX from the Internet. At home, open a tunnel (e.g. cloudflared tunnel --url http://localhost:8787) and paste the HTTPS address it gives you here. Telegram, Discord and Slack do not need it.',
+  'Messenger, Instagram, Threads, Lark và khung chat website cần gọi được vào AgentX từ Internet. Khi chạy ở nhà, mở một đường hầm (ví dụ: cloudflared tunnel --url http://localhost:8787) rồi dán địa chỉ HTTPS nó cấp vào đây. Telegram, Discord và Slack không cần.':
+    'Messenger, Instagram, Threads, Lark and the website chat must reach AgentX from the Internet. At home, open a tunnel (e.g. cloudflared tunnel --url http://localhost:8787) and paste the HTTPS address it gives you here. Telegram, Discord and Slack do not need it.',
   'Đã chép': 'Copied',
   'Đã kết nối': 'Connected',
   // customers page

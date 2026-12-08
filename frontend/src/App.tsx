@@ -49,7 +49,7 @@ function Private() {
   if (!status?.user) {
     return (
       <Routes>
-        <Route path="*" element={<Login needsSetup={!!status?.needs_setup} />} />
+        <Route path="*" element={<Login needsSetup={!!status?.needs_setup} needsToken={!!status?.setup_token} />} />
       </Routes>
     )
   }

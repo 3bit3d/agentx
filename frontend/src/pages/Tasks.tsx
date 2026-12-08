@@ -225,7 +225,8 @@ function Schedules() {
                   <TableCell><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><Typography variant="h6">{s.name}</Typography>{s.kind === 'notify' && <SoftChip label={t('Nhắc')} color="#E58A00" />}</Stack><Typography variant="caption" noWrap sx={{ display: 'block', maxWidth: 360 }}>{s.prompt}</Typography></TableCell>
                   <TableCell>{s.once ? <Typography>{t('Một lần')}</Typography> : <><Typography>{s.human}</Typography><Typography variant="caption" sx={{ fontFamily: 'monospace' }}>{s.cron}</Typography></>}</TableCell>
                   <TableCell>{s.enabled && s.next_run_at ? new Date(s.next_run_at * 1000).toLocaleString(locale()) : '—'}</TableCell>
-                  <TableCell>{s.last_run_at ? <><Typography>{timeAgo(s.last_run_at)}</Typography><SoftChip label={s.last_status.startsWith('ok') ? 'OK' : s.last_status.slice(0, 30)} color={s.last_status.startsWith('ok') ? '#2CA87F' : s.last_status === 'running' ? '#E58A00' : '#DC2626'} /></> : '—'}</TableCell>
+                  <TableCell>{s.last_run_at ? <><Typography>{timeAgo(s.last_run_at)}</Typography>{s.last_status.startsWith('skipped') ? <Tooltip title={s.last_status.replace(/^skipped:\s*/, '')}><span><SoftChip label={t('Bỏ lượt lỡ')} color="#5B6B79" /></span></Tooltip>
+                    : <SoftChip label={s.last_status.startsWith('ok') ? 'OK' : s.last_status.slice(0, 30)} color={s.last_status.startsWith('ok') ? '#2CA87F' : s.last_status === 'running' ? '#E58A00' : '#DC2626'} />}</> : '—'}</TableCell>
                   <TableCell><Switch checked={s.enabled} onChange={() => toggle(s)} /></TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                     <Tooltip title={t('Chạy ngay')}><IconButton onClick={() => runNow(s)}><Play size={16} color="currentColor" /></IconButton></Tooltip>

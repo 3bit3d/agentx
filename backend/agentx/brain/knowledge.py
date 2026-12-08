@@ -217,6 +217,7 @@ class AgentStore:
         meta, body = split_frontmatter(self.vault.read(rel))
         budget = meta.get("budget") if isinstance(meta.get("budget"), dict) else {}
         judge = meta.get("judge") if isinstance(meta.get("judge"), dict) else {}
+        auto = meta.get("auto") if isinstance(meta.get("auto"), dict) else {}
         return {"slug": slug, "name": meta.get("name", slug), "role": meta.get("role", ""),
                 "model": meta.get("model", "") or "", "color": meta.get("color", "#4680FF"),
                 "skills": meta.get("skills", []) or [], "avatar": str(meta.get("avatar", "") or ""),
@@ -226,6 +227,7 @@ class AgentStore:
                           "min_score": min(10, max(1, _int(judge.get("min_score")) or DEFAULT_MIN_SCORE)),
                           "retry": bool(judge.get("retry", False)),
                           "auto_approve": bool(judge.get("auto_approve", False))},
+                "auto": clean_auto(auto),
                 "prompt": body.strip(), "path": rel}
 
     def get(self, slug: str) -> dict[str, Any]:
@@ -243,7 +245,8 @@ class AgentStore:
                 "judge": {"enabled": bool(judge.get("enabled", True)),
                           "min_score": min(10, max(1, _int(judge.get("min_score")) or DEFAULT_MIN_SCORE)),
                           "retry": bool(judge.get("retry", False)),
-                          "auto_approve": bool(judge.get("auto_approve", False))}}
+                          "auto_approve": bool(judge.get("auto_approve", False))},
+                "auto": clean_auto(data.get("auto") or {})}
         self.vault.write(f"{self.FOLDER}/{slug}.md", join_frontmatter(meta, data.get("prompt", "") + "\n"))
         return self._load(slug)
 
@@ -269,6 +272,13 @@ def _float(v: Any) -> float:
         return round(float(v or 0), 4)
     except (TypeError, ValueError):
         return 0.0
+
+
+def clean_auto(auto: dict[str, Any]) -> dict[str, Any]:
+    """Auto mode of an agent: off by default, every 1 to 168 hours, an optional focus line."""
+    return {"enabled": bool(auto.get("enabled", False)),
+            "every_hours": min(168, max(1, _int(auto.get("every_hours")) or 24)),
+            "focus": str(auto.get("focus") or "")[:500]}
 
 
 def clean_avatar(value: Any) -> str:

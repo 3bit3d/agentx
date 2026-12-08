@@ -32,6 +32,7 @@ class Inbound:
     title: str = ""         # conversation title shown in the inbox (group or channel name)
     staff: bool = False     # written by a person on the owner's side (e.g. a Page admin in Messenger)
     meta: dict[str, Any] = field(default_factory=dict)  # merged into the conversation meta (e.g. reply target)
+    audio_url: str = ""     # a voice message: AgentX downloads and transcribes it, the text replaces ``text``
 
 
 Emit = Callable[[Inbound], Awaitable[None]]

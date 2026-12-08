@@ -23,7 +23,7 @@ from agentx.engines import cli_login
 from agentx.engines.base import EngineError, Message
 from agentx.engines.providers import BY_ID, PROVIDERS, build_engine, provider_status
 from agentx.services.connections import CATALOG
-from agentx.services import model_catalog
+from agentx.services import model_catalog, routing
 from agentx.services.telegram import tg_call
 
 router = APIRouter(prefix="/api", tags=["system"], dependencies=[Depends(current_user)])
@@ -114,7 +114,8 @@ def _status(c: Container, pid: str) -> dict[str, Any]:
 async def models(c: Container = Depends(get_container)):
     providers = await asyncio.to_thread(_statuses, c)  # the CLI checks start a process
     model_catalog.refresh_stale(c.settings, {p["id"]: p["ready"] for p in providers})
-    return {"providers": providers, "main": c.settings.get("model.main"), "background": c.settings.get("model.background")}
+    return {"providers": providers, "main": c.settings.get("model.main"), "background": c.settings.get("model.background"),
+            "routing": routing.clean(c.settings.get("model.routing"))}
 
 
 @router.post("/models/providers/{pid}/refresh")
@@ -143,11 +144,13 @@ async def save_provider(pid: str, body: ProviderConf, c: Container = Depends(get
     return await asyncio.to_thread(_status, c, pid)
 
 
-def _login(pid: str):
+def _login(pid: str, account: str, c: Container):
     pdef = BY_ID.get(pid)
     if not pdef or pdef.kind != "cli":
         raise NotFound("Nhà cung cấp này không đăng nhập bằng CLI")
-    return cli_login.LOGINS[pdef.binary]
+    if account and account != "main" and account not in {a["id"] for a in c.plan_accounts.accounts(pid)}:
+        raise NotFound("Không tìm thấy tài khoản")
+    return cli_login.login_for(pdef.binary, c.plan_accounts.home(pdef.binary, account or "main"))
 
 
 class LoginCode(BaseModel):
@@ -155,25 +158,48 @@ class LoginCode(BaseModel):
 
 
 @router.post("/models/providers/{pid}/login")
-def start_login(pid: str):
+def start_login(pid: str, account: str = "", c: Container = Depends(get_container)):
     """Run the CLI's own sign-in: it opens the vendor's page in the browser of this computer."""
-    return _login(pid).start()
+    return _login(pid, account, c).start()
 
 
 @router.get("/models/providers/{pid}/login")
-def login_state(pid: str):
-    return _login(pid).state()
+def login_state(pid: str, account: str = "", c: Container = Depends(get_container)):
+    return _login(pid, account, c).state()
 
 
 @router.post("/models/providers/{pid}/login/code")
-def login_code(pid: str, body: LoginCode):
-    return _login(pid).code(body.code)
+def login_code(pid: str, body: LoginCode, account: str = "", c: Container = Depends(get_container)):
+    return _login(pid, account, c).code(body.code)
 
 
 @router.delete("/models/providers/{pid}/login")
-def cancel_login(pid: str):
-    _login(pid).stop()
+def cancel_login(pid: str, account: str = "", c: Container = Depends(get_container)):
+    _login(pid, account, c).stop()
     return {"state": "idle"}
+
+
+# ---- more plan accounts for a CLI ----------------------------------------------------------------
+class AccountBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+@router.get("/models/providers/{pid}/accounts")
+async def plan_accounts(pid: str, c: Container = Depends(get_container)):
+    """Every plan account of this CLI with its sign-in state; the CLI checks start a process, so off the loop."""
+    return await asyncio.to_thread(c.plan_accounts.with_status, pid)
+
+
+@router.post("/models/providers/{pid}/accounts")
+def add_plan_account(pid: str, body: AccountBody, c: Container = Depends(get_container)):
+    return c.plan_accounts.add(pid, body.name)
+
+
+@router.delete("/models/providers/{pid}/accounts/{aid}")
+def remove_plan_account(pid: str, aid: str, c: Container = Depends(get_container)):
+    _login(pid, aid, c).stop()
+    c.plan_accounts.remove(pid, aid)
+    return {"ok": True}
 
 
 class OAuthStart(BaseModel):
@@ -244,6 +270,39 @@ def set_background(body: ModelChoice, c: Container = Depends(get_container)):
     return body
 
 
+class RoutingBody(BaseModel):
+    enabled: bool = False
+    fast: str = Field(default="", max_length=200)
+    deep: str = Field(default="", max_length=200)
+
+
+class RouteTry(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
+def _check_spec(spec: str) -> None:
+    if spec and spec.split(":", 1)[0] not in BY_ID:
+        raise AppError(f"Không có nhà cung cấp: {spec.split(':', 1)[0]}")
+
+
+@router.put("/models/routing")
+def set_routing(body: RoutingBody, c: Container = Depends(get_container)):
+    _check_spec(body.fast)
+    _check_spec(body.deep)
+    conf = routing.clean(body.model_dump())
+    c.settings.set("model.routing", conf)
+    return conf
+
+
+@router.post("/models/routing/try")
+def try_routing(body: RouteTry, c: Container = Depends(get_container)):
+    """Which tier and model a message would get, without sending it."""
+    tier = routing.classify(body.text)
+    spec = routing.pick(c.settings.get("model.routing"), tier)
+    main = c.settings.get("model.main")
+    return {"tier": tier, "model": spec or f"{main['provider']}:{main.get('model', '')}"}
+
+
 @router.post("/models/test")
 async def test_model(body: ModelChoice, c: Container = Depends(get_container)):
     started = time.time()
@@ -295,6 +354,54 @@ def toggle_tool(name: str, body: ToggleBody, c: Container = Depends(get_containe
     (off.discard if body.enabled else off.add)(name)
     c.settings.set("tools.disabled", sorted(off))
     return {"name": name, "enabled": body.enabled}
+
+
+# ---- push notifications to browsers and phones ----------------------------------------------------
+class PushSub(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2000)
+    p256dh: str = Field(min_length=10, max_length=200)
+    auth: str = Field(min_length=8, max_length=100)
+    name: str = Field("", max_length=60)
+
+
+@router.get("/push")
+def push_info(c: Container = Depends(get_container)):
+    return {"public_key": c.webpush.public_key(), "devices": c.webpush.devices()}
+
+
+@router.post("/push/subscribe")
+def push_subscribe(body: PushSub, c: Container = Depends(get_container)):
+    return c.webpush.subscribe(body.endpoint, body.p256dh, body.auth, body.name)
+
+
+@router.delete("/push/{sid}")
+def push_remove(sid: str, c: Container = Depends(get_container)):
+    c.webpush.remove(sid)
+    return {"ok": True}
+
+
+@router.post("/push/test")
+async def push_test(c: Container = Depends(get_container)):
+    n = await c.webpush.send_all("AgentX", "Thông báo đẩy đã hoạt động trên thiết bị này.", "/channels")
+    if not n:
+        raise AppError("Chưa gửi được tới thiết bị nào. Bật thông báo trên trình duyệt trước.")
+    return {"sent": n}
+
+
+@router.get("/plugins")
+def plugins(c: Container = Depends(get_container)):
+    return c.plugins.list()
+
+
+@router.put("/plugins/{name}/enabled")
+def toggle_plugin(name: str, body: ToggleBody, c: Container = Depends(get_container)):
+    return c.plugins.set_enabled(name, body.enabled)
+
+
+@router.post("/plugins/reload")
+def reload_plugins(c: Container = Depends(get_container)):
+    c.plugins.reload()
+    return c.plugins.list()
 
 
 @router.get("/audit")
@@ -401,6 +508,62 @@ async def test_telegram(c: Container = Depends(get_container)):
         return {"ok": True, "bot": me.get("username"), "sent": sent}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+# ---- you on your own chat apps: owner contacts and quiet hours -------------------------------
+class QuietBody(BaseModel):
+    enabled: bool | None = None
+    start: str | None = None
+    end: str | None = None
+    offset_min: int | None = None
+    reminders: bool | None = None
+
+
+class OwnerContactBody(BaseModel):
+    conversation_id: int
+
+
+class OwnerNotifyBody(BaseModel):
+    notify: bool
+
+
+@router.get("/owner")
+def owner_state(c: Container = Depends(get_container)):
+    from agentx.services.owner import machine_offset_min
+    return {"contacts": c.owner.contacts(), "quiet": c.owner.quiet_conf(), "quiet_now": c.owner.is_quiet(),
+            "held": len(c.owner.held()), "machine_offset_min": machine_offset_min()}
+
+
+@router.put("/owner/quiet")
+def owner_quiet(body: QuietBody, c: Container = Depends(get_container)):
+    return c.owner.save_quiet(body.model_dump(exclude_none=True))
+
+
+@router.post("/owner/contacts")
+def owner_add(body: OwnerContactBody, c: Container = Depends(get_container)):
+    contact = c.owner.add_from_conversation(body.conversation_id)
+    c.bus.publish("customers.changed", {"conversation": body.conversation_id})
+    return contact
+
+
+@router.put("/owner/contacts/{key:path}")
+def owner_update(key: str, body: OwnerNotifyBody, c: Container = Depends(get_container)):
+    return c.owner.update(key, body.notify)
+
+
+@router.delete("/owner/contacts/{key:path}")
+def owner_remove(key: str, c: Container = Depends(get_container)):
+    c.owner.remove(key)
+    c.bus.publish("customers.changed", {"conversation": None})
+    return {"ok": True}
+
+
+@router.post("/owner/test")
+async def owner_test(c: Container = Depends(get_container)):
+    sent = await c.owner.broadcast("✅ AgentX đã kết nối. Thông báo sẽ đến đây.")
+    if not sent:
+        raise AppError("Chưa có kênh nào để gửi: bật Telegram hoặc đánh dấu một chat là của bạn trong Hộp thư khách")
+    return {"sent": sent}
 
 
 # ---- usage and inbox -------------------------------------------------------------------------

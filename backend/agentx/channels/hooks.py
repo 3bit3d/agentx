@@ -1,4 +1,4 @@
-"""Channels the platform calls through a webhook: Messenger, Threads and Lark/Feishu.
+"""Channels the platform calls through a webhook: Messenger, Instagram, Threads and Lark/Feishu.
 
 Each account gets its own webhook address (``/api/public/ch/<hook_key>``) and, for Meta, its own verify token, so
 one leaked token never opens another Page.
@@ -100,6 +100,72 @@ class MessengerChannel(Channel):
             p = await http_json("GET", f"{GRAPH}/{psid}", params={"fields": "first_name,last_name",
                                                                   "access_token": account["secrets"]["page_token"]})
             return " ".join(x for x in (p.get("first_name"), p.get("last_name")) if x)
+        except ChannelError:
+            return ""
+
+
+class InstagramChannel(MessengerChannel):
+    """Instagram Direct of a professional account linked to a Facebook Page, through the same Meta app as Messenger.
+
+    The webhook payload has the same shape as Messenger's (``object: "instagram"``); replies go out with the Page
+    token. Like Messenger, only 24 hours after the customer's last message.
+    """
+    id, name, kind, limit, color = "instagram", "Instagram", "webhook", 1000, "#E1306C"
+    fields = [
+        Field("page_token", "Page access token", "Token của Trang Facebook đã liên kết với tài khoản Instagram, "
+                                                 "quyền instagram_basic, instagram_manage_messages, pages_messaging"),
+        Field("app_secret", "App secret", "Meta app › Cài đặt ứng dụng › Thông tin cơ bản › Khoá bí mật"),
+    ]
+    setup = [
+        "AgentX cần một địa chỉ HTTPS công khai (Cloudflare Tunnel, ngrok…). Điền địa chỉ đó vào ô \"Địa chỉ công khai\" phía trên.",
+        "Tài khoản Instagram phải là tài khoản chuyên nghiệp (Doanh nghiệp hoặc Nhà sáng tạo) và liên kết với một Trang Facebook.",
+        "Trong ứng dụng Instagram: Cài đặt › Tin nhắn › Công cụ kết nối, bật \"Cho phép truy cập tin nhắn\".",
+        "Vào developers.facebook.com, ứng dụng loại Doanh nghiệp, thêm sản phẩm Messenger và phần Instagram trong đó.",
+        "Tạo Page access token cho Trang đã liên kết, dán vào đây cùng App secret.",
+        "Webhook (đối tượng Instagram): dán Callback URL và Verify token AgentX hiện sau khi lưu, đăng ký messages, messaging_postbacks.",
+        "Instagram chỉ cho trả lời trong 24 giờ kể từ tin cuối của khách.",
+    ]
+
+    async def verify(self, secrets: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:
+        page = await http_json("GET", f"{GRAPH}/me", params={
+            "fields": "id,name,instagram_business_account{id,username}", "access_token": secrets.get("page_token", "")})
+        ig = page.get("instagram_business_account") or {}
+        if not ig.get("id"):
+            raise ChannelError(f"Trang {page.get('name', '')} chưa liên kết tài khoản Instagram chuyên nghiệp")
+        if not secrets.get("app_secret"):
+            raise ChannelError("Thiếu App secret: AgentX cần nó để kiểm tra tin đến đúng là từ Meta")
+        return {"page_id": page.get("id", ""), "ig_id": ig["id"],
+                "display": "@" + ig["username"] if ig.get("username") else page.get("name", "")}
+
+    def __init__(self) -> None:
+        # our own replies, to spot their echoes: Instagram has no metadata field, and the echo can arrive before
+        # the send call returns its id, so the text is remembered before sending
+        self._sent: dict[tuple[str, str], float] = {}
+
+    def _remember(self, chat_id: str, text: str) -> None:
+        now = time.time()
+        self._sent = {k: v for k, v in self._sent.items() if now - v < 600}
+        self._sent[(chat_id, text.strip())] = now
+
+    async def send(self, account: dict[str, Any], chat_id: str, text: str, meta: dict[str, Any]) -> str:
+        self._remember(chat_id, text)
+        msg = await http_json("POST", f"{GRAPH}/me/messages", params={"access_token": account["secrets"]["page_token"]},
+                              json={"recipient": {"id": chat_id}, "message": {"text": text}})
+        return str(msg.get("message_id", ""))
+
+    def parse(self, payload: dict[str, Any]) -> list[Inbound]:  # type: ignore[override]
+        out = []
+        for ev in MessengerChannel.parse(payload):
+            if ev.staff and self._sent.pop((ev.chat_id, ev.text), None):
+                continue  # our own reply coming back
+            out.append(ev)
+        return out
+
+    async def _name(self, account: dict[str, Any], igsid: str) -> str:
+        try:
+            p = await http_json("GET", f"{GRAPH}/{igsid}", params={"fields": "name,username",
+                                                                   "access_token": account["secrets"]["page_token"]})
+            return p.get("name") or (f"@{p['username']}" if p.get("username") else "")
         except ChannelError:
             return ""
 

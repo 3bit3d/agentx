@@ -17,7 +17,7 @@ import { t } from '../../i18n'
 
 export type DetailTab = 'overview' | 'jobs' | 'lessons'
 
-const SOURCES: [string, string][] = [['', 'Tất cả'], ['chat', 'Chat'], ['task', 'Nhiệm vụ'], ['schedule', 'Lịch'], ['workflow', 'Quy trình'], ['team', 'Đội nhóm'], ['telegram', 'Telegram']]
+const SOURCES: [string, string][] = [['', 'Tất cả'], ['chat', 'Chat'], ['task', 'Nhiệm vụ'], ['schedule', 'Lịch'], ['workflow', 'Quy trình'], ['team', 'Đội nhóm'], ['auto', 'Tự làm'], ['telegram', 'Telegram']]
 const SOURCE_LABEL = Object.fromEntries(SOURCES.filter(([k]) => k)) as Record<string, string>
 const LESSON_SOURCE: Record<Lesson['source'], [string, string]> = {
   owner: ['Bạn viết', '#4680FF'], judge: ['Từ chấm điểm', '#B36AF7'], feedback: ['Từ góp ý', '#E58A00'],
@@ -63,6 +63,24 @@ function Tile({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
+function AutoMode({ agent }: { agent: Agent }) {
+  const { enqueueSnackbar } = useSnackbar()
+  const q = useQuery({ queryKey: ['agent-auto', agent.slug], queryFn: () => api.get<{ running: boolean; last_run: number; next_run: number }>(`/agents/${agent.slug}/auto`), refetchInterval: 15000 })
+  if (!agent.auto?.enabled) return null
+  const run = async () => {
+    try { await api.post(`/agents/${agent.slug}/auto/run`); enqueueSnackbar(t('{name} bắt đầu tự tìm việc', { name: agent.name }), { variant: 'info' }); q.refetch() } catch (e) { enqueueSnackbar((e as Error).message, { variant: 'error' }) }
+  }
+  const d = q.data
+  return (
+    <Alert severity="info" action={<Button color="inherit" size="small" disabled={d?.running} onClick={run}>{d?.running ? t('Đang làm…') : t('Chạy ngay')}</Button>}>
+      <b>{t('Tự làm việc')}</b> · {agent.auto.every_hours === 24 ? t('mỗi ngày') : t('mỗi {n} giờ', { n: agent.auto.every_hours })}
+      {d?.last_run ? ` · ${t('lần trước {time}', { time: timeAgo(d.last_run) })}` : ''}
+      {d?.next_run ? ` · ${t('lần tới {time}', { time: new Date(d.next_run * 1000).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) })}` : ''}
+      {agent.auto.focus && <Typography variant="caption" component="div">{t('Tập trung: {focus}', { focus: agent.auto.focus })}</Typography>}
+    </Alert>
+  )
+}
+
 function Overview({ agent }: { agent: Agent }) {
   const scores = useQuery({ queryKey: ['agent-runs', agent.slug, 'scores'], queryFn: () => api.get<AgentRun[]>(`/agents/${agent.slug}/scores`) })
   const st = agent.stats ?? { runs: 0 }
@@ -75,6 +93,7 @@ function Overview({ agent }: { agent: Agent }) {
           <b>{t(STATE[agent.status.state].label)}:</b> {agent.status.detail}
         </Alert>
       )}
+      <AutoMode agent={agent} />
       <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Tile label={t('Lượt chạy')} value={st.runs ?? 0} />
         <Tile label={t('Lỗi')} value={st.failed ?? 0} />

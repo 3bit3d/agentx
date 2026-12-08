@@ -227,6 +227,21 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE connections ADD COLUMN oauth TEXT NOT NULL DEFAULT '';
     """,
+    # a task stopped by a plan limit waits in the queue until the limit resets
+    """
+    ALTER TABLE tasks ADD COLUMN run_after REAL;
+    """,
+    # one round of learning on its own (memories, a lesson): the files it changed, so it can be undone
+    """
+    CREATE TABLE learn_rounds (
+        id INTEGER PRIMARY KEY, brain TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+        ref TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, undone_at REAL
+    );
+    """,
+    # a group chat: several agents answer in one conversation (comma-separated agent slugs)
+    """
+    ALTER TABLE chat_sessions ADD COLUMN members TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

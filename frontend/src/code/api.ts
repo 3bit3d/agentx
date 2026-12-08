@@ -2,7 +2,7 @@
 import { api } from '../api/client'
 import { t } from '../i18n'
 
-export interface Project { id: string; name: string; path: string; origin: string; created_at: number; opened_at: number; exists?: boolean; home?: string }
+export interface Project { id: string; name: string; path: string; origin: string; created_at: number; opened_at: number; exists?: boolean; home?: string; parent?: string }
 export interface TreeEntry { name: string; path: string; dir: boolean; size: number; heavy: boolean }
 export interface OpenFile {
   path: string; size: number; version: string; language: string; content: string
@@ -40,6 +40,7 @@ const LABELS: [RegExp, string][] = [
   [/^Trước lượt AI: (.*)$/s, 'Trước lượt AI: {x}'], [/^Trước lượt AI$/, 'Trước lượt AI'],
   [/^Trước khi xoá (.*)$/, 'Trước khi xoá {x}'], [/^Trước khi đổi tên (.*)$/, 'Trước khi đổi tên {x}'],
   [/^Trước khi khôi phục mốc (.*)$/, 'Trước khi khôi phục mốc {x}'], [/^Trước khi pull$/, 'Trước khi pull'],
+  [/^Trước khi gộp (.*)$/, 'Trước khi gộp {x}'],
   [/^Trước khi bỏ thay đổi chưa commit$/, 'Trước khi bỏ thay đổi chưa commit'], [/^Lưu thủ công$/, 'Lưu thủ công'],
 ]
 export function checkpointLabel(label: string): string {

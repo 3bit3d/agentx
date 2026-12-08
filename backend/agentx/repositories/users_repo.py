@@ -30,6 +30,14 @@ class UsersRepo:
             return row
         return None
 
+    def first(self) -> dict[str, Any] | None:
+        """The owner: the account made first."""
+        row = self.db.one("SELECT id FROM users ORDER BY id LIMIT 1")
+        return self.get(row["id"]) if row else None
+
+    def all(self) -> list[dict[str, Any]]:
+        return [self.get(r["id"]) for r in self.db.query("SELECT id FROM users ORDER BY id")]
+
     def find(self, username: str) -> dict[str, Any] | None:
         return self.db.one("SELECT id FROM users WHERE username=?", (username,))
 

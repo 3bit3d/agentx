@@ -8,12 +8,14 @@ import { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import type { ModelChoice, Provider } from '../api/types'
 import CliLogin from '../components/CliLogin'
+import { PlanAccounts } from '../components/PlanAccounts'
 import ModelInput from '../components/ModelInput'
+import RoutingCard, { type RoutingConf } from '../components/RoutingCard'
 import { IconBox, MainCard, PageHeader, SoftChip, timeAgo } from '../components/ui'
 import { useSearchParams } from 'react-router-dom'
 import { t } from '../i18n'
 
-interface ModelsResp { providers: Provider[]; main: ModelChoice; background: ModelChoice }
+interface ModelsResp { providers: Provider[]; main: ModelChoice; background: ModelChoice; routing: RoutingConf }
 const KIND = { cli: 'Gói thuê bao (CLI)', api: 'API key', local: 'Chạy trên máy' } as const
 
 export const modelsOf = (p?: Provider) => (p ? [...new Set([...p.custom_models, ...p.models])] : [])
@@ -58,6 +60,7 @@ export default function Models() {
   const { data } = useQuery({ queryKey: ['models'], queryFn: () => api.get<ModelsResp>('/models') })
   const [edit, setEdit] = useState<{ p: Provider; api_key: string; base_url: string; models: string } | null>(null)
   const [login, setLogin] = useState<Provider | null>(null)
+  const [accounts, setAccounts] = useState<Provider | null>(null)
   const [refreshing, setRefreshing] = useState('')
   const [params, setParams] = useSearchParams()
   useEffect(() => {
@@ -108,6 +111,9 @@ export default function Models() {
         <Grid size={{ xs: 12, md: 6 }}>
           <ModelPicker label={t('Model nền')} hint={t('Tự học, đặt tên cuộc trò chuyện: nên chọn model rẻ')} icon={<Moon size={20} color="currentColor" variant="Bulk" />} value={data.background} providers={data.providers} onSave={saveChoice('background')} />
         </Grid>
+        <Grid size={{ xs: 12 }}>
+          <RoutingCard value={data.routing} providers={data.providers} onSaved={() => qc.invalidateQueries({ queryKey: ['models'] })} />
+        </Grid>
       </Grid>
 
       <Typography variant="h5" sx={{ mb: 2 }}>{t('Nhà cung cấp::heading')}</Typography>
@@ -147,6 +153,9 @@ export default function Models() {
                       {p.logged_in ? t('Đăng nhập lại') : t('Đăng nhập')}
                     </Button>
                   )}
+                  {p.kind === 'cli' && p.installed && (
+                    <Button fullWidth variant="outlined" color="secondary" onClick={() => setAccounts(p)}>{t('Tài khoản gói')}</Button>
+                  )}
                   {p.id === 'openrouter' && (
                     <Button fullWidth variant={p.ready ? 'outlined' : 'contained'} startIcon={<Login size={16} color="currentColor" />} onClick={openrouterLogin}>
                       {p.ready ? t('Đăng nhập lại') : t('Đăng nhập')}
@@ -164,6 +173,7 @@ export default function Models() {
       </Grid>
 
       {login && <CliLogin provider={login} onClose={() => setLogin(null)} onDone={() => qc.invalidateQueries({ queryKey: ['models'] })} />}
+      {accounts && <PlanAccounts provider={accounts} onClose={() => setAccounts(null)} />}
       <Dialog open={!!edit} onClose={() => setEdit(null)} fullWidth maxWidth="sm">
         <DialogTitle>{t(edit?.p.name ?? "")}</DialogTitle>
         {edit && (

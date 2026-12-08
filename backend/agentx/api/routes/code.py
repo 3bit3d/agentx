@@ -306,6 +306,73 @@ async def create_pull(pid: str, body: PullBody, c: Container = Depends(get_conta
 
 
 # ---- terminals ---------------------------------------------------------------------------------
+class WatchBody(BaseModel):
+    number: int = Field(ge=1)
+    auto_fix: bool = False
+    auto_merge: bool = False
+    method: str = "squash"
+    max_fixes: int = Field(default=3, ge=0, le=5)
+
+
+class WatchPatch(BaseModel):
+    auto_fix: bool | None = None
+    auto_merge: bool | None = None
+    method: str | None = None
+    max_fixes: int | None = Field(default=None, ge=0, le=5)
+
+
+@router.get("/projects/{pid}/watches")
+def watches(pid: str, c: Container = Depends(get_container)):
+    return c.pr_watch.of_project(pid)
+
+
+@router.post("/projects/{pid}/watches")
+async def add_watch(pid: str, body: WatchBody, c: Container = Depends(get_container)):
+    return await c.pr_watch.add(pid, body.number, body.auto_fix, body.auto_merge, body.method, body.max_fixes)
+
+
+@router.patch("/watches/{wid}")
+def change_watch(wid: str, body: WatchPatch, c: Container = Depends(get_container)):
+    return c.pr_watch.change(wid, **body.model_dump())
+
+
+@router.post("/watches/{wid}/check")
+async def check_watch(wid: str, c: Container = Depends(get_container)):
+    await c.pr_watch.check(wid)
+    return {"ok": True}
+
+
+@router.delete("/watches/{wid}")
+def remove_watch(wid: str, c: Container = Depends(get_container)):
+    c.pr_watch.remove(wid)
+    return {"ok": True}
+
+
+class WorktreeBody(BaseModel):
+    name: str = Field(default="", max_length=60)
+
+
+@router.post("/projects/{pid}/worktrees")
+async def add_worktree(pid: str, body: WorktreeBody, c: Container = Depends(get_container)):
+    return await c.code.add_worktree(pid, body.name)
+
+
+@router.get("/projects/{pid}/worktrees")
+def worktrees(pid: str, c: Container = Depends(get_container)):
+    return [p for p in c.code.list() if p["parent"] == pid]
+
+
+@router.post("/projects/{pid}/worktree/merge")
+async def merge_worktree(pid: str, c: Container = Depends(get_container)):
+    return await c.code.merge_worktree(pid)
+
+
+@router.delete("/projects/{pid}/worktree")
+async def remove_worktree(pid: str, force: bool = False, c: Container = Depends(get_container)):
+    await c.code.remove_worktree(pid, force)
+    return {"ok": True}
+
+
 @router.get("/projects/{pid}/terminals")
 def terminals(pid: str, c: Container = Depends(get_container)):
     c.code.project(pid)
