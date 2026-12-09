@@ -10,17 +10,17 @@ import { Markdown } from '../components/ui'
 import { t } from '../i18n'
 import { useColorMode } from '../theme/ColorMode'
 
-// Panels and text over the sphere, one set per theme. Light mode sits on the page colour with a violet sphere.
+// Panels and text over the sphere, one set per theme: white specks on black, logo-violet specks on white.
 const SKIN = {
   dark: {
-    bg: 'radial-gradient(circle at 50% 48%, #1a1533 0%, #0b0a14 70%)', ink: '#fff', soft: '#d8ccff', hint: 'rgba(220,210,255,.55)', field: 'rgba(255,255,255,.06)', fieldBorder: 'rgba(200,180,255,.25)',
-    glass: { bgcolor: 'rgba(14,10,30,.62)', backdropFilter: 'blur(10px)', border: '1px solid rgba(180,160,255,.18)', color: '#EDE6FF', borderRadius: 3 },
-    dots: SPHERE_COLORS.dark,
+    bg: '#000', ink: '#fff', soft: 'rgba(255,255,255,.8)', hint: 'rgba(255,255,255,.45)', field: 'rgba(255,255,255,.06)', fieldBorder: 'rgba(255,255,255,.18)',
+    glass: { bgcolor: 'rgba(10,10,12,.55)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,.12)', color: '#F2F2F5', borderRadius: 3 },
+    dots: SPHERE_COLORS.dark, dotGlow: '0 0 6px rgba(255,255,255,.7)',
   },
   light: {
-    bg: 'radial-gradient(circle at 50% 48%, rgba(91,108,255,.08), #fff 62%)', ink: '#1D2630', soft: '#6d4dff', hint: 'rgba(29,38,48,.5)', field: '#fff', fieldBorder: 'rgba(109,77,255,.25)',
+    bg: '#fff', ink: '#1D2630', soft: '#6d4dff', hint: 'rgba(29,38,48,.5)', field: '#fff', fieldBorder: 'rgba(109,77,255,.25)',
     glass: { bgcolor: 'rgba(255,255,255,.8)', backdropFilter: 'blur(10px)', border: '1px solid rgba(109,77,255,.16)', color: '#1D2630', borderRadius: 3, boxShadow: '0 4px 24px rgba(80,60,180,.08)' },
-    dots: SPHERE_COLORS.light,
+    dots: SPHERE_COLORS.light, dotGlow: 'none',
   },
 }
 
@@ -83,7 +83,7 @@ export default function BrainSphere() {
       {groups.length > 0 && (
         <Stack direction="row" spacing={1} sx={{ position: 'absolute', bottom: 16, left: 16, flexWrap: 'wrap', gap: 1 }}>
           {groups.map((g, i) => (
-            <Chip key={g} size="small" label={g} sx={{ ...GLASS, borderRadius: 2, '&::before': { content: '""', width: 8, height: 8, borderRadius: '50%', ml: 1, bgcolor: skin.dots[i % 7] } }} />
+            <Chip key={g} size="small" label={g} sx={{ ...GLASS, borderRadius: 2, '&::before': { content: '""', width: 8, height: 8, borderRadius: '50%', ml: 1, bgcolor: skin.dots[i % 7], boxShadow: skin.dotGlow } }} />
           ))}
         </Stack>
       )}
